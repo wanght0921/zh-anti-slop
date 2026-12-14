@@ -24,4 +24,4 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Self-check clean docs
-        run: python lint_slop.py tests/sample_human.md README.md README_EN.md
+        run: python lint_slop.py tests/sample_human.md README.md README_EN.md CHANGELOG.md CONTRIBUTING.md

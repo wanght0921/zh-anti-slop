@@ -4,7 +4,7 @@
 
 轻量级中文写作“去 AI 味”规则集与本地检测工具，零第三方依赖，仅需 Python 3.8+ 标准库。
 
-项目包含两部分：一份可直接放进代码仓库的写作约束文档 [AGENTS.md](AGENTS.md)，用于从源头约束大模型输出；一套基于 [rules.json](rules.json) 的命令行脚本 [lint_slop.py](lint_slop.py)，用于在本地或 CI 中扫描 Markdown 与纯文本里的常见机器写作痕迹。
+项目包含两部分：一份可直接放进代码仓库的写作约束文档 [AGENTS.md](AGENTS.md)，用于从源头约束大模型输出；一套基于 [rules.json](rules.json) 的命令行脚本 [lint_slop.py](lint_slop.py)，用于在本地或 CI 中扫描 Markdown 与纯文本里的常见机器写作痕迹，并支持一键清理隐形字符与行尾多余空格。
 
 ## 快速开始
 
@@ -50,8 +50,18 @@ python lint_slop.py tests/sample_human.md
 ### 常用参数
 
 ```bash
-# 一次检测多个文件
-python lint_slop.py docs/intro.md docs/guide.md
+# 递归扫描整个目录下的 .md 和 .txt 文件（自动跳过 .git、node_modules、__pycache__）
+python lint_slop.py docs/
+
+# 同时传入多个文件或目录
+python lint_slop.py docs/ README.md notes.txt
+
+# 自动清理零宽隐形字符、UTF-8 BOM 与行尾多余空格，并输出清理统计
+python lint_slop.py docs/ --fix
+
+# 按规则 ID 临时跳过指定检查（支持重复传参或逗号分隔）
+python lint_slop.py article.md --ignore-rule EM_DASH
+python lint_slop.py article.md --ignore-rule CLICHE_WORD,BOLD_LIST
 
 # 输出 JSON，便于接入编辑器或自定义脚本
 python lint_slop.py article.md --json
@@ -62,11 +72,11 @@ python lint_slop.py article.md --max-issues 2
 # 指定自定义规则文件
 python lint_slop.py article.md --rules custom_rules.json
 
-# 默认跳过 Markdown 代码块；如需连同代码块一起检查，加上 --include-code
+# 默认跳过 Markdown 围栏代码块（``` 或 ~~~）；如需连同代码块一起检查，加上 --include-code
 python lint_slop.py article.md --include-code
 ```
 
-退出码说明：`0` 表示通过（问题数未超过 `--max-issues`），`1` 表示命中超限，`2` 表示文件不存在、编码异常或规则加载失败。
+退出码说明：`0` 表示通过（问题数未超过 `--max-issues`），`1` 表示命中超限，`2` 表示路径不存在、编码异常或规则加载失败。
 
 ## 内置检测规则
 
@@ -74,7 +84,7 @@ python lint_slop.py article.md --include-code
 
 | 规则 ID | 检测内容 | 默认触发条件 |
 | --- | --- | --- |
-| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 21 个词条，见 `rules.json`） | 单行命中即提示 |
+| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 31 个词条，见 `rules.json`） | 单行命中即提示 |
 | `AI_CONTRAST` | 高频对称否定转折句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_PROGRESSIVE` | 高频对称递进句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `BOLD_LIST` | 连续“列表项 + 加粗小标题 + 冒号”模板（支持无序与有序列表） | 连续出现 3 行及以上 |
@@ -89,14 +99,16 @@ python lint_slop.py article.md --include-code
 
 ```yaml
 - name: Check Chinese prose
-  run: python lint_slop.py docs/*.md --max-issues 0
+  run: python lint_slop.py docs/ --max-issues 0
 ```
 
-## 运行测试
+## 运行测试与参与贡献
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+变更历史见 [CHANGELOG.md](CHANGELOG.md)，添加规则词条与提交流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 开源协议
 
