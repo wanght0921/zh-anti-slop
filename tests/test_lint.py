@@ -1,14 +1,17 @@
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lint_slop import (
     DEFAULT_RULES_PATH,
     collect_target_files,
     fix_text,
+    format_github_annotation,
     lint_text,
     load_rules,
     main,
@@ -50,7 +53,39 @@ class TestAntiSlopLinter(unittest.TestCase):
         for phrase in samples:
             issues = lint_text(f"这段话包含{phrase}作为测试。", self.rules)
             matches = {item["match"] for item in issues}
-            self.assertIn(phrase, matches, f"未检测到新增词条: {phrase}")
+            self.assertIn(phrase, matches, f"未检测到 v0.2.0 词条: {phrase}")
+
+    def test_detects_v030_patterns_and_cliches(self):
+        cliches = [
+            "深入探讨",
+            "众所周知",
+            "一言以蔽之",
+            "提质增效",
+            "组合拳",
+            "底层逻辑",
+            "深远影响",
+            "扎实推进",
+            "大放异彩",
+        ]
+        for phrase in cliches:
+            issues = lint_text(f"测试句子包含{phrase}表达。", self.rules)
+            matches = {item["match"] for item in issues}
+            self.assertIn(phrase, matches, f"未检测到 v0.3.0 词条: {phrase}")
+
+        contrast = lint_text("架构调整并非成本支出，而是长期投入。", self.rules)
+        self.assertEqual([i["rule"] for i in contrast], ["AI_CONTRAST"])
+
+        triple = lint_text("这套改造从数据库到中间件，再到前端缓存都做了梳理。", self.rules)
+        self.assertEqual([i["rule"] for i in triple], ["AI_TRIPLE_PARALLEL"])
+
+        normal_two_step = lint_text("上周把超时阈值从 5 秒调到了 2 秒。", self.rules)
+        self.assertEqual(normal_two_step, [])
+
+        rather_than = lint_text("与其说是一次改版，不如说是一次推倒重来。", self.rules)
+        self.assertEqual([i["rule"] for i in rather_than], ["AI_RATHER_THAN"])
+
+        filler = lint_text("这是一个非常好的问题！希望以上内容对你有所帮助。", self.rules)
+        self.assertEqual([i["rule"] for i in filler], ["AI_CHATBOT_FILLER"])
 
     def test_passes_human_writing(self):
         text = (TESTS_DIR / "sample_human.md").read_text(encoding="utf-8")
@@ -106,6 +141,38 @@ class TestAntiSlopLinter(unittest.TestCase):
             payload = json.loads(stdout.getvalue())
             self.assertEqual(payload["count"], 1)
             self.assertEqual(payload["issues"][0]["rule"], "INVISIBLE_CHAR")
+
+    def test_skips_yaml_frontmatter(self):
+        md_with_frontmatter = (
+            "---\n"
+            "title: 总而言之这是一个前端配置\n"
+            "tags: [赋能, 闭环]\n"
+            "---\n\n"
+            "正文只交代具体迁移耗时和接口延迟。\n"
+        )
+        self.assertEqual(lint_text(md_with_frontmatter, self.rules), [])
+
+        unclosed_hr = "---\n\n总而言之，这里没有闭合标记，不应吞掉正文。\n"
+        issues = lint_text(unclosed_hr, self.rules)
+        self.assertEqual([i["match"] for i in issues], ["总而言之"])
+
+        bom_frontmatter = "\ufeff---\ntitle: test\n---\n\n正常正文。\n"
+        bom_issues = lint_text(bom_frontmatter, self.rules)
+        self.assertEqual([i["rule"] for i in bom_issues], ["INVISIBLE_CHAR"])
+
+    def test_inline_suppression_directives(self):
+        md = (
+            "总而言之，这一行被整行忽略。 <!-- anti-slop:ignore -->\n"
+            "总而言之，但只忽略套话不忽略双破折号——前段——后段。 <!-- anti-slop:ignore CLICHE_WORD -->\n"
+            "<!-- anti-slop:ignore-next-line -->\n"
+            "毫无疑问，这一行由上一行指令跳过。\n"
+            "<!-- anti-slop:disable -->\n"
+            "总而言之，这里处于 disable 区块内。\n"
+            "<!-- anti-slop:enable -->\n"
+            "由此可见，恢复检查后应该命中。\n"
+        )
+        issues = lint_text(md, self.rules)
+        self.assertEqual([(i["line"], i["rule"]) for i in issues], [(2, "EM_DASH"), (8, "CLICHE_WORD")])
 
     def test_skips_fenced_code_blocks_and_handles_inline_triple_backticks(self):
         md = (
@@ -215,6 +282,44 @@ class TestAntiSlopLinter(unittest.TestCase):
                 str(TESTS_DIR / "sample_ai.md"),
             ])
         self.assertEqual(code, 0)
+
+    def test_github_annotation_format_and_flag_conflict(self):
+        annotation = format_github_annotation(
+            r"docs\guide.md",
+            {"line": 5, "rule": "CLICHE_WORD", "message": "包含常见 AI 套话「赋能」"},
+        )
+        self.assertEqual(
+            annotation,
+            "::warning file=docs/guide.md,line=5,title=CLICHE_WORD::包含常见 AI 套话「赋能」",
+        )
+
+        gh_out = io.StringIO()
+        with contextlib.redirect_stdout(gh_out):
+            code = main(["--format", "github", str(TESTS_DIR / "sample_ai.md")])
+        self.assertEqual(code, 1)
+        lines = gh_out.getvalue().strip().splitlines()
+        self.assertGreaterEqual(len(lines), 10)
+        self.assertTrue(all(line.startswith("::warning file=") for line in lines))
+
+        err_out = io.StringIO()
+        with contextlib.redirect_stderr(err_out):
+            conflict_code = main(["--json", "--format", "github", str(TESTS_DIR / "sample_human.md")])
+        self.assertEqual(conflict_code, 2)
+
+    def test_stdin_input_and_fix_rejection(self):
+        fake_stdin = io.StringIO("总而言之，这是一段来自管道的文本。\n")
+        json_out = io.StringIO()
+        with mock.patch.object(sys, "stdin", fake_stdin), contextlib.redirect_stdout(json_out):
+            code = main(["--format", "json", "-"])
+        self.assertEqual(code, 1)
+        payload = json.loads(json_out.getvalue())
+        self.assertEqual(payload["file"], "<stdin>")
+        self.assertEqual(payload["count"], 1)
+
+        err_out = io.StringIO()
+        with contextlib.redirect_stderr(err_out):
+            code = main(["--fix", "-"])
+        self.assertEqual(code, 2)
 
     def test_cli_exit_codes_json_and_multi_file(self):
         stdout, stderr = io.StringIO(), io.StringIO()
