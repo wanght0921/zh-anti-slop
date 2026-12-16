@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zh-anti-slop"
+version = "0.3.0"
+description = "Lightweight Chinese anti-AI-slop writing rules and zero-dependency linter"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.8"
+authors = [{ name = "Eddie Wang", email = "wanght0921@gmail.com" }]
+keywords = ["chinese", "linter", "markdown", "anti-slop", "ai-writing", "agents"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Natural Language :: Chinese (Simplified)",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.8",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Text Processing :: Linguistic",
+]
+
+[project.urls]
+Homepage = "https://github.com/wanght0921/zh-anti-slop"
+Repository = "https://github.com/wanght0921/zh-anti-slop"
+Issues = "https://github.com/wanght0921/zh-anti-slop/issues"
+Changelog = "https://github.com/wanght0921/zh-anti-slop/blob/main/CHANGELOG.md"
+
+[project.scripts]
+zh-anti-slop = "lint_slop:cli"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["lint_slop.py", "rules.json"]

@@ -1,60 +1,47 @@
 # zh-anti-slop
 
+[![Lint & Test](https://github.com/wanght0921/zh-anti-slop/actions/workflows/lint.yml/badge.svg)](https://github.com/wanght0921/zh-anti-slop/actions/workflows/lint.yml)
+[![Release](https://img.shields.io/github/v/release/wanght0921/zh-anti-slop)](https://github.com/wanght0921/zh-anti-slop/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)](pyproject.toml)
+
 简体中文 | [English](README_EN.md)
 
-轻量级中文写作“去 AI 味”规则集与本地检测工具，零第三方依赖，仅需 Python 3.8+ 标准库。
+轻量级中文写作“去 AI 味”规则集、Agent Skill 与本地检测工具，运行时零第三方依赖，仅需 Python 3.8+ 标准库。
 
-项目包含两部分：一份可直接放进代码仓库的写作约束文档 [AGENTS.md](AGENTS.md)，用于从源头约束大模型输出；一套基于 [rules.json](rules.json) 的命令行脚本 [lint_slop.py](lint_slop.py)，用于在本地或 CI 中扫描 Markdown 与纯文本里的常见机器写作痕迹，并支持一键清理隐形字符与行尾多余空格。
+项目包含三部分：面向大模型写作的约束文档 [AGENTS.md](AGENTS.md)、可直接装入主流编程助手的标准技能文件 [SKILL.md](SKILL.md)，以及基于 [rules.json](rules.json) 的命令行工具 [lint_slop.py](lint_slop.py)，支持本地批量扫描、管道输入、`pre-commit` 拦截与 GitHub Actions 行内注解。
 
 ## 快速开始
 
-### 1. 用 AGENTS.md 约束 AI 输出
+### 1. 作为 AI 写作约束或 Agent Skill 使用
 
-将 [AGENTS.md](AGENTS.md) 复制到你的项目根目录，或在 Cursor、Claude Code、Codex、GitHub Copilot、Antigravity 等工具中引用该文件，让模型在生成中文文档、技术方案和邮件时直接避开高频套话与模板句式。
+- 将 [AGENTS.md](AGENTS.md) 复制到你的项目根目录，或在 Cursor、Claude Code、Codex、GitHub Copilot、Antigravity 中直接引用，从生成源头避开套话、三段式排比和对话客套话。
+- 将 [SKILL.md](SKILL.md) 放入你的 Agent Skills 目录，让模型按固定流程先局部改写再调用 `lint_slop.py` 复检。
 
-### 2. 本地运行检测脚本
+### 2. 直接运行或通过 pip 安装
 
-无需安装任何依赖，直接执行：
+无需安装任何依赖，克隆仓库后即可直接运行：
 
 ```bash
 python lint_slop.py tests/sample_ai.md
+python lint_slop.py tests/sample_human.md
 ```
 
-示例输出：
-
-```text
-[WARN] tests/sample_ai.md: 共发现 13 处疑似 AI 写作痕迹：
-
-  第 3 行 [CLICHE_WORD] 包含常见 AI 套话「值得注意的是」，建议直接删除或换更具体的说法
-  第 3 行 [CLICHE_WORD] 包含常见 AI 套话「赋能」，建议直接删除或换更具体的说法
-  第 3 行 [CLICHE_WORD] 包含常见 AI 套话「全方位」，建议直接删除或换更具体的说法
-  第 3 行 [CLICHE_WORD] 包含常见 AI 套话「在这个快速变化的时代」，建议直接删除或换更具体的说法
-  第 3 行 [AI_CONTRAST] 使用高频“不是……而是……”对立句式，建议直接陈述事实
-  第 3 行 [AI_PROGRESSIVE] 使用高频“不仅……更/而且……”递进句式，建议拆分为短句
-  第 5 行 [CLICHE_WORD] 包含常见 AI 套话「闭环」，建议直接删除或换更具体的说法
-  第 7 行 [CLICHE_WORD] 包含常见 AI 套话「全方位」，建议直接删除或换更具体的说法
-  第 7 行 [BOLD_LIST] 连续使用“列表项+加粗小标题”模板，建议改写为自然段（已连续 3 行）
-  第 9 行 [CLICHE_WORD] 包含常见 AI 套话「总而言之」，建议直接删除或换更具体的说法
-  第 9 行 [CLICHE_WORD] 包含常见 AI 套话「展望未来」，建议直接删除或换更具体的说法
-  第 9 行 [CLICHE_WORD] 包含常见 AI 套话「至关重要」，建议直接删除或换更具体的说法
-  第 9 行 [EM_DASH] 单行包含过多长破折号，建议拆分为短句
-```
-
-检测正常人工写作样本：
+也可以通过 `pip` 安装全局命令 `zh-anti-slop`：
 
 ```bash
-python lint_slop.py tests/sample_human.md
-# [PASS] tests/sample_human.md: 未检测到明显的 AI 写作痕迹。
+pip install git+https://github.com/wanght0921/zh-anti-slop.git
+zh-anti-slop docs/
 ```
 
-### 常用参数
+### 常用命令行示例
 
 ```bash
 # 递归扫描整个目录下的 .md 和 .txt 文件（自动跳过 .git、node_modules、__pycache__）
 python lint_slop.py docs/
 
-# 同时传入多个文件或目录
-python lint_slop.py docs/ README.md notes.txt
+# 从标准输入读取内容（便于接入编辑器或脚本管道）
+cat draft.md | python lint_slop.py -
 
 # 自动清理零宽隐形字符、UTF-8 BOM 与行尾多余空格，并输出清理统计
 python lint_slop.py docs/ --fix
@@ -63,43 +50,77 @@ python lint_slop.py docs/ --fix
 python lint_slop.py article.md --ignore-rule EM_DASH
 python lint_slop.py article.md --ignore-rule CLICHE_WORD,BOLD_LIST
 
-# 输出 JSON，便于接入编辑器或自定义脚本
-python lint_slop.py article.md --json
+# 输出 JSON 或 GitHub Actions 行内注解
+python lint_slop.py article.md --format json
+python lint_slop.py docs/ --format github
 
 # 放宽阈值：允许最多 2 处提示，超出时返回退出码 1
 python lint_slop.py article.md --max-issues 2
 
-# 指定自定义规则文件
-python lint_slop.py article.md --rules custom_rules.json
-
-# 默认跳过 Markdown 围栏代码块（``` 或 ~~~）；如需连同代码块一起检查，加上 --include-code
-python lint_slop.py article.md --include-code
+# 指定自定义规则文件，或连同 Markdown 代码块一起检查
+python lint_slop.py article.md --rules custom_rules.json --include-code
 ```
 
-退出码说明：`0` 表示通过（问题数未超过 `--max-issues`），`1` 表示命中超限，`2` 表示路径不存在、编码异常或规则加载失败。
+退出码说明：`0` 表示通过（问题数未超过 `--max-issues`），`1` 表示命中超限，`2` 表示路径不存在、参数冲突、编码异常或规则加载失败。
+
+## 行内忽略指令与语法跳过
+
+脚本默认跳过 Markdown 开头的 YAML Frontmatter（`--- ... ---`）以及围栏代码块（`` ``` `` 与 `~~~`），避免把博客元信息或代码注释误报为套话。
+
+如果正文里个别引文或规则示例确需保留原文，可以使用 HTML 注释指令按行或按区块跳过检查：
+
+```markdown
+这句话保留原始引文，不触发检查。 <!-- anti-slop:ignore -->
+
+<!-- anti-slop:ignore-next-line CLICHE_WORD -->
+这里只忽略下一行的套话词检测。
+
+<!-- anti-slop:disable -->
+这一段历史材料整体跳过检测。
+<!-- anti-slop:enable -->
+```
 
 ## 内置检测规则
 
-规则定义位于 [rules.json](rules.json)，默认覆盖 6 类常见特征：
+规则定义位于 [rules.json](rules.json)，默认包含 40 个高频套话词条与 8 条结构正则规则：
 
 | 规则 ID | 检测内容 | 默认触发条件 |
 | --- | --- | --- |
-| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 31 个词条，见 `rules.json`） | 单行命中即提示 |
+| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 40 个词条，见 `rules.json`） | 单行命中即提示 |
 | `AI_CONTRAST` | 高频对称否定转折句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_PROGRESSIVE` | 高频对称递进句式（具体正则见 `rules.json`） | 单行命中即提示 |
+| `AI_TRIPLE_PARALLEL` | 高频三段式排比结构（具体正则见 `rules.json`） | 单行命中即提示 |
+| `AI_RATHER_THAN` | 高频比较修辞套式（具体正则见 `rules.json`） | 单行命中即提示 |
+| `AI_CHATBOT_FILLER` | 复制粘贴残留的 AI 对话客套话（如寒暄开头或礼貌收尾） | 单行命中即提示 |
 | `BOLD_LIST` | 连续“列表项 + 加粗小标题 + 冒号”模板（支持无序与有序列表） | 连续出现 3 行及以上 |
 | `EM_DASH` | 同一行内出现多处长破折号或 3 个以上连续破折号 | 单行命中即提示（单个正常中文破折号不报错） |
 | `INVISIBLE_CHAR` | 零宽空格、零宽连接符或 UTF-8 BOM 等复制残留 | 单行命中即提示 |
 
-你可以按团队习惯直接增删 `rules.json` 中的 `cliches` 词条或 `patterns` 正则，或者通过 `--rules` 传入项目专属配置。
+你可以直接编辑 `rules.json`，或通过 `--rules` 传入团队专属规则文件。
 
-## 接入 GitHub Actions
+## 接入 pre-commit 与 GitHub Actions
 
-仓库已附带示例工作流 [.github/workflows/lint.yml](.github/workflows/lint.yml)。如果你想在自己的文档仓库中拦截高 AI 味稿件，可以在工作流里添加：
+### pre-commit 钩子
+
+在项目根目录的 `.pre-commit-config.yaml` 中加入：
+
+```yaml
+repos:
+  - repo: https://github.com/wanght0921/zh-anti-slop
+    rev: v0.3.0
+    hooks:
+      - id: zh-anti-slop
+```
+
+如需提交前自动清理零宽字符与行尾空格，可将 hook `id` 改为 `zh-anti-slop-fix`。
+
+### GitHub Actions
+
+在工作流中开启 `--format github`，PR 的 Files changed 页面会直接在对应行显示告警注解（完整示例见 [.github/workflows/lint.yml](.github/workflows/lint.yml)）：
 
 ```yaml
 - name: Check Chinese prose
-  run: python lint_slop.py docs/ --max-issues 0
+  run: python lint_slop.py docs/ --format github --max-issues 0
 ```
 
 ## 运行测试与参与贡献
@@ -108,7 +129,7 @@ python lint_slop.py article.md --include-code
 python -m unittest discover -s tests -v
 ```
 
-变更历史见 [CHANGELOG.md](CHANGELOG.md)，添加规则词条与提交流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+变更历史见 [CHANGELOG.md](CHANGELOG.md)，提报误报、补充词条及 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 开源协议
 

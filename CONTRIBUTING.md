@@ -1,6 +1,6 @@
 # 贡献指南 (Contributing)
 
-欢迎提交新规则词条、误报修复和脚本改进。本项目保持零第三方依赖，所有代码仅使用 Python 3.8+ 标准库。
+欢迎提交新规则词条、误报修复和脚本改进。本项目保持运行时零第三方依赖，所有核心代码仅使用 Python 3.8+ 标准库。
 
 ## 如何向 `rules.json` 添加新规则
 
@@ -20,7 +20,7 @@
 }
 ```
 
-提交新规则前，建议在真实人工撰写的文档上先跑一遍 `python lint_slop.py <你的文档目录>`，确认没有明显误报。
+提交新规则前，建议先在真实人工撰写的文档目录上跑一遍 `python lint_slop.py <你的文档目录>`，确认没有明显误报。
 
 ## 本地运行测试与自检
 
@@ -33,13 +33,13 @@ python -m unittest discover -s tests -v
 2. 对仓库内的干净文档执行自检，确保新增或修改的文档本身没有引入 AI 套话：
 
 ```bash
-python lint_slop.py tests/sample_human.md README.md README_EN.md CHANGELOG.md CONTRIBUTING.md
+python lint_slop.py tests/sample_human.md README.md README_EN.md CHANGELOG.md CONTRIBUTING.md SKILL.md
 ```
 
 3. 如果修改了检测逻辑或新增了规则，请在 [tests/test_lint.py](tests/test_lint.py) 中补充对应的正反测试用例。
 
-## 提交 Pull Request
+## 提交 Issue 与 Pull Request
 
-1. 先提 Issue 描述问题或新规则动机，或直接从 `main` 分支切出新分支（例如 `feat/add-rules`、`fix/regex-edge-case`）。
-2. 提交信息保持简明清晰，例如 `feat: add new cliche phrases` 或 `fix: avoid false positive in EM_DASH`。
-3. 推送分支并创建 PR，在 PR 描述中贴出本地测试结果及典型正反示例。
+1. 提报新词条或误报时，可直接选择仓库内置的 Issue 模板（[新规则提议](.github/ISSUE_TEMPLATE/new-rule.md) / [缺陷与误报反馈](.github/ISSUE_TEMPLATE/bug-report.md)）。
+2. 从 `main` 分支切出功能或修复分支（例如 `feat/add-rules`、`fix/regex-edge-case`），提交信息保持简明清晰。
+3. 推送分支并创建 PR，按 PR 模板逐项勾选测试与自检结果。

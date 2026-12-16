@@ -1,0 +1,12 @@
+- id: zh-anti-slop
+  name: zh-anti-slop
+  description: Check Chinese Markdown and plain-text files for common AI writing patterns.
+  entry: zh-anti-slop
+  language: python
+  types_or: [markdown, plain-text]
+- id: zh-anti-slop-fix
+  name: zh-anti-slop (--fix)
+  description: Strip zero-width characters, UTF-8 BOM, and trailing whitespace, then lint Chinese prose.
+  entry: zh-anti-slop --fix
+  language: python
+  types_or: [markdown, plain-text]

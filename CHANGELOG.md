@@ -2,6 +2,22 @@
 
 本文档记录 `zh-anti-slop` 的版本变更，版本号遵循语义化版本规范。
 
+## [v0.3.0] - 2026-12-16
+
+### 新增
+- 新增标准 Agent Skill 文件 [SKILL.md](SKILL.md)，支持直接接入 Claude Code、Cursor、Codex、Antigravity 等工具。
+- 新增 [pyproject.toml](pyproject.toml) 与 [.pre-commit-hooks.yaml](.pre-commit-hooks.yaml)，支持通过 `pip` 安装 `zh-anti-slop` 命令行入口及配置 `pre-commit` 钩子。
+- `lint_slop.py` 新增 `--format {text,json,github}` 参数，支持输出 GitHub Actions 行内注解（保留 `--json` 兼容）。
+- `lint_slop.py` 支持传入 `-` 从标准输入读取内容。
+- `lint_slop.py` 默认跳过 Markdown 开头的 YAML Frontmatter（`--- ... ---`），并支持 `<!-- anti-slop:ignore -->`、`<!-- anti-slop:ignore-next-line -->`、`<!-- anti-slop:disable -->` / `<!-- anti-slop:enable -->` 行内忽略指令。
+- `rules.json` 新增 `AI_TRIPLE_PARALLEL`、`AI_RATHER_THAN`、`AI_CHATBOT_FILLER` 3 条结构规则，并补充 9 个高频套话词条（词表总量扩充至 40 个）。
+- 新增 GitHub Issue 模板（新规则提议与误报/缺陷反馈）及 Pull Request 模板。
+
+### 改进
+- `AI_CONTRAST` 规则扩展为同时匹配否定转折的书面变体。
+- 更新 [AGENTS.md](AGENTS.md)，补充“保留原有事实与确定程度”及“清理对话客套话”规则。
+- CI 工作流增加 `--format github` 文档自检及 `pip install .` 打包烟雾测试。
+
 ## [v0.2.0] - 2026-12-14
 
 ### 新增

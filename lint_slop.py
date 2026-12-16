@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 zh-anti-slop: 轻量级中文文本“去 AI 味”本地检测工具
-用法: python lint_slop.py <file_or_dir> [...] [--fix] [--ignore-rule RULE_ID]
+用法: python lint_slop.py <file_or_dir|-> [...] [--fix] [--format text|json|github]
 """
 
 from __future__ import annotations
@@ -23,6 +23,10 @@ TILDE_FENCE_OPEN_RE = re.compile(r"^\s*(~{3,}).*$")
 FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 INVISIBLE_CHAR_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 TRAILING_WS_RE = re.compile(r"[ \t]+(?=\r?\n|$)")
+DIRECTIVE_RE = re.compile(
+    r"<!--\s*anti-slop:(ignore-next-line|ignore|disable|enable)(?:\s+([A-Za-z0-9_,\s-]+))?\s*-->",
+    re.IGNORECASE,
+)
 
 
 def load_rules(rules_path: Path) -> dict:
@@ -108,11 +112,43 @@ def parse_ignored_rules(raw_values: list[str] | None) -> set[str]:
     return ignored
 
 
+def _find_frontmatter_end(lines: list[str]) -> int:
+    """若文档以标准 YAML Frontmatter（--- ... ---）开头，返回结束行索引（0-based）；否则返回 -1。"""
+    if not lines or lines[0].strip() != "---":
+        return -1
+    for i in range(1, len(lines)):
+        if lines[i].strip() in {"---", "..."}:
+            return i
+    return -1
+
+
+def _escape_github_property(value: str) -> str:
+    return (
+        value.replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def _escape_github_data(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def format_github_annotation(file_label: str, item: dict) -> str:
+    norm_file = _escape_github_property(file_label.replace("\\", "/"))
+    title = _escape_github_property(item["rule"])
+    message = _escape_github_data(item["message"])
+    return f"::warning file={norm_file},line={item['line']},title={title}::{message}"
+
+
 def lint_text(
     text: str,
     rules: dict,
     *,
     skip_code_blocks: bool = True,
+    skip_frontmatter: bool = True,
     ignore_rules: set[str] | None = None,
 ) -> list[dict]:
     issues: list[dict] = []
@@ -120,11 +156,22 @@ def lint_text(
     streaks: dict[str, int] = {}
     ignored = {rule.strip().upper() for rule in ignore_rules if rule.strip()} if ignore_rules else set()
 
+    frontmatter_end = _find_frontmatter_end(lines) if skip_frontmatter else -1
+
     in_fence = False
     fence_char = ""
     fence_len = 0
 
-    for idx, line in enumerate(lines, start=1):
+    block_disable_all = False
+    block_disabled_rules: set[str] = set()
+    pending_next_all = False
+    pending_next_rules: set[str] = set()
+
+    for zero_idx, line in enumerate(lines):
+        idx = zero_idx + 1
+        if zero_idx <= frontmatter_end:
+            continue
+
         if skip_code_blocks:
             if not in_fence:
                 open_match = BACKTICK_FENCE_OPEN_RE.match(line) or TILDE_FENCE_OPEN_RE.match(line)
@@ -146,9 +193,59 @@ def lint_text(
                         streaks.clear()
                 continue
 
-        if "CLICHE_WORD" not in ignored:
+        line_ignore_all = pending_next_all
+        line_ignored_rules = set(pending_next_rules)
+        pending_next_all = False
+        pending_next_rules.clear()
+
+        directive_found = False
+        for dmatch in DIRECTIVE_RE.finditer(line):
+            directive_found = True
+            action = dmatch.group(1).lower()
+            raw_rules = dmatch.group(2)
+            rule_set = parse_ignored_rules([raw_rules]) if raw_rules else set()
+
+            if action == "ignore":
+                if rule_set:
+                    line_ignored_rules.update(rule_set)
+                else:
+                    line_ignore_all = True
+            elif action == "ignore-next-line":
+                if rule_set:
+                    pending_next_rules.update(rule_set)
+                else:
+                    pending_next_all = True
+            elif action == "disable":
+                if rule_set:
+                    block_disabled_rules.update(rule_set)
+                else:
+                    block_disable_all = True
+                    streaks.clear()
+            elif action == "enable":
+                if rule_set:
+                    block_disabled_rules.difference_update(rule_set)
+                else:
+                    block_disable_all = False
+                    block_disabled_rules.clear()
+                    streaks.clear()
+
+        check_line = DIRECTIVE_RE.sub("", line) if directive_found else line
+        if directive_found and not check_line.strip():
+            continue
+
+        def _is_suppressed(rule_id: str) -> bool:
+            upper = rule_id.upper()
+            return (
+                upper in ignored
+                or block_disable_all
+                or upper in block_disabled_rules
+                or line_ignore_all
+                or upper in line_ignored_rules
+            )
+
+        if not _is_suppressed("CLICHE_WORD"):
             for phrase in rules["cliches"]:
-                if phrase in line:
+                if phrase in check_line:
                     issues.append({
                         "line": idx,
                         "rule": "CLICHE_WORD",
@@ -159,9 +256,9 @@ def lint_text(
         matched_streak_rules: set[str] = set()
         for pat in rules["patterns"]:
             rule_id = pat["id"]
-            if rule_id.upper() in ignored:
+            if _is_suppressed(rule_id):
                 continue
-            match = pat["regex"].search(line)
+            match = pat["regex"].search(check_line)
             if not match:
                 continue
             min_streak = pat["min_streak"]
@@ -183,7 +280,7 @@ def lint_text(
                     "message": pat["description"],
                 })
 
-        if line.strip():
+        if check_line.strip():
             for rule_id in list(streaks.keys()):
                 if rule_id not in matched_streak_rules:
                     streaks[rule_id] = 0
@@ -197,10 +294,16 @@ def main(argv: list[str] | None = None) -> int:
         "paths",
         nargs="+",
         type=Path,
-        help="要检测的 .md/.txt 文件或目录路径（目录将自动递归扫描）",
+        help="要检测的 .md/.txt 文件、目录路径，或使用 - 从标准输入读取",
     )
     parser.add_argument("--rules", type=Path, default=DEFAULT_RULES_PATH, help="自定义 rules.json 路径")
-    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+    parser.add_argument(
+        "--format",
+        choices=["text", "json", "github"],
+        default=None,
+        help="输出格式：text（默认）、json 或 github（GitHub Actions 行内注解）",
+    )
+    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果（等同于 --format json）")
     parser.add_argument("--max-issues", type=int, default=0, help="允许的最大问题总数（超出返回退出码 1）")
     parser.add_argument("--include-code", action="store_true", help="同时检查 Markdown 围栏代码块内的文本")
     parser.add_argument(
@@ -217,6 +320,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.json and args.format and args.format != "json":
+        print("错误：--json 与 --format 选项冲突，请只指定其中一种输出格式", file=sys.stderr)
+        return 2
+    output_format = "json" if args.json else (args.format or "text")
+
     if not args.rules.is_file():
         print(f"错误：找不到规则文件 {args.rules}", file=sys.stderr)
         return 2
@@ -227,14 +335,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误：规则文件加载失败 {args.rules}: {exc}", file=sys.stderr)
         return 2
 
-    target_files, missing_paths = collect_target_files(args.paths)
+    has_stdin = any(str(p) == "-" for p in args.paths)
+    if has_stdin and args.fix:
+        print("错误：标准输入 (-) 不支持 --fix 原地修改", file=sys.stderr)
+        return 2
+
+    fs_paths = [p for p in args.paths if str(p) != "-"]
+    target_files, missing_paths = collect_target_files(fs_paths)
     if missing_paths:
         for missing in missing_paths:
             print(f"错误：找不到目标路径 {missing}", file=sys.stderr)
         return 2
 
     ignored_rules = parse_ignored_rules(args.ignore_rule)
-    single_file_mode = len(args.paths) == 1 and args.paths[0].is_file()
+    single_item_mode = len(args.paths) == 1 and (has_stdin or args.paths[0].is_file())
 
     results = []
     total_issues = 0
@@ -245,6 +359,21 @@ def main(argv: list[str] | None = None) -> int:
         "trailing_whitespace_lines": 0,
         "trailing_whitespace_chars": 0,
     }
+
+    if has_stdin:
+        stdin_content = sys.stdin.read()
+        issues = lint_text(
+            stdin_content,
+            rules,
+            skip_code_blocks=not args.include_code,
+            ignore_rules=ignored_rules,
+        )
+        total_issues += len(issues)
+        results.append({
+            "file": "<stdin>",
+            "count": len(issues),
+            "issues": issues,
+        })
 
     for target in target_files:
         try:
@@ -286,8 +415,8 @@ def main(argv: list[str] | None = None) -> int:
             entry["fixed"] = file_fix_stats
         results.append(entry)
 
-    if args.json:
-        if single_file_mode and len(results) == 1:
+    if output_format == "json":
+        if single_item_mode and len(results) == 1:
             payload = dict(results[0])
             if args.fix:
                 payload["fix_summary"] = fix_summary
@@ -296,6 +425,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.fix:
                 payload["fix_summary"] = fix_summary
         print(json.dumps(payload, ensure_ascii=False, indent=2))
+    elif output_format == "github":
+        for res in results:
+            for item in res["issues"]:
+                print(format_github_annotation(res["file"], item))
     else:
         if not results:
             print("[PASS] 未找到可检测的 .md 或 .txt 文件。")
@@ -326,9 +459,13 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if total_issues > args.max_issues else 0
 
 
-if __name__ == "__main__":
+def cli() -> None:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="backslashreplace")
     if isinstance(sys.stderr, io.TextIOWrapper):
         sys.stderr.reconfigure(errors="backslashreplace")
     sys.exit(main())
+
+
+if __name__ == "__main__":
+    cli()
