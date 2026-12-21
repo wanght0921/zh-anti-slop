@@ -2,6 +2,17 @@
 
 本文档记录 `zh-anti-slop` 的版本变更，版本号遵循语义化版本规范。
 
+## [v0.4.0] - 2026-12-21
+
+### 新增
+- 新增词条白名单机制（`rules.json` 的 `allowlist` 字段与命令行 `--allow-word`），避免把团队正常业务词一刀切误报。
+- 新增 `--exclude <glob>` 参数，目录递归扫描时可跳过指定文件或子目录。
+- 支持项目配置文件 `.zh-anti-slop.json`（自动读取或通过 `--config` 指定），可集中配置 `allowlist`、`ignore_rules`、`exclude` 与 `max_issues`。
+- JSON 与告警文本输出新增每千非空白字符的问题密度 `density_per_1k`。
+
+### 改进
+- GitHub Actions 工作流升级至 `actions/checkout@v7` 与 `actions/setup-python@v7`（消除 Node 20 弃用告警）。
+
 ## [v0.3.0] - 2026-12-16
 
 ### 新增

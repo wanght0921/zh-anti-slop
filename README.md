@@ -46,9 +46,15 @@ cat draft.md | python lint_slop.py -
 # 自动清理零宽隐形字符、UTF-8 BOM 与行尾多余空格，并输出清理统计
 python lint_slop.py docs/ --fix
 
-# 按规则 ID 临时跳过指定检查（支持重复传参或逗号分隔）
+# 按规则 ID 或业务白名单词跳过检测（避免领域术语误报）
 python lint_slop.py article.md --ignore-rule EM_DASH
-python lint_slop.py article.md --ignore-rule CLICHE_WORD,BOLD_LIST
+python lint_slop.py article.md --allow-word 闭环,抓手
+
+# 扫描目录时排除特定文件或历史文档
+python lint_slop.py docs/ --exclude "CHANGELOG.md" --exclude "legacy/*"
+
+# 指定项目配置文件（默认自动读取 .zh-anti-slop.json）
+python lint_slop.py docs/ --config .zh-anti-slop.json
 
 # 输出 JSON 或 GitHub Actions 行内注解
 python lint_slop.py article.md --format json
@@ -107,7 +113,7 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: zh-anti-slop
 ```
