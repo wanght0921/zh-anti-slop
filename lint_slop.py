@@ -7,6 +7,7 @@ zh-anti-slop: 轻量级中文文本“去 AI 味”本地检测工具
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import sys
 from pathlib import Path
 
 DEFAULT_RULES_PATH = Path(__file__).with_name("rules.json")
+DEFAULT_CONFIG_NAME = ".zh-anti-slop.json"
 SUPPORTED_EXTENSIONS = {".md", ".txt"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__"}
 
@@ -41,15 +43,43 @@ def load_rules(rules_path: Path) -> dict:
         })
     return {
         "cliches": data.get("cliches", []),
+        "allowlist": data.get("allowlist", []),
         "patterns": compiled_patterns,
     }
 
 
-def collect_target_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+def load_config(config_path: Path | None) -> dict:
+    target = config_path
+    if target is None:
+        candidate = Path.cwd() / DEFAULT_CONFIG_NAME
+        if not candidate.is_file():
+            return {}
+        target = candidate
+    elif not target.is_file():
+        raise FileNotFoundError(f"找不到配置文件 {target}")
+    data = json.loads(target.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"配置文件应为 JSON 对象：{target}")
+    return data
+
+
+def _is_excluded(path: Path, exclude_patterns: list[str]) -> bool:
+    if not exclude_patterns:
+        return False
+    norm = path.as_posix()
+    name = path.name
+    return any(fnmatch.fnmatch(norm, pat) or fnmatch.fnmatch(name, pat) for pat in exclude_patterns)
+
+
+def collect_target_files(
+    paths: list[Path],
+    exclude_patterns: list[str] | None = None,
+) -> tuple[list[Path], list[Path]]:
     """收集待检测文件列表（支持目录递归扫描）及不存在的路径列表。"""
     collected: list[Path] = []
     missing: list[Path] = []
     seen: set[Path] = set()
+    excludes = exclude_patterns or []
 
     for path in paths:
         if not path.exists():
@@ -57,6 +87,8 @@ def collect_target_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
             continue
 
         if path.is_file():
+            if _is_excluded(path, excludes):
+                continue
             resolved = path.resolve()
             if resolved not in seen:
                 seen.add(resolved)
@@ -69,6 +101,9 @@ def collect_target_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
                 for filename in sorted(filenames):
                     candidate = Path(root) / filename
                     if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                        continue
+                    rel = candidate.relative_to(path)
+                    if _is_excluded(rel, excludes) or _is_excluded(candidate, excludes):
                         continue
                     resolved = candidate.resolve()
                     if resolved not in seen:
@@ -143,6 +178,26 @@ def format_github_annotation(file_label: str, item: dict) -> str:
     return f"::warning file={norm_file},line={item['line']},title={title}::{message}"
 
 
+def parse_allow_words(raw_values: list[str] | None) -> set[str]:
+    words: set[str] = set()
+    if not raw_values:
+        return words
+    for entry in raw_values:
+        for token in entry.split(","):
+            cleaned = token.strip()
+            if cleaned:
+                words.add(cleaned)
+    return words
+
+
+def compute_density(text: str, issue_count: int) -> float:
+    """计算每千非空白字符的问题密度。"""
+    non_space = len(re.sub(r"\s+", "", text))
+    if non_space == 0:
+        return 0.0
+    return round((issue_count / non_space) * 1000.0, 2)
+
+
 def lint_text(
     text: str,
     rules: dict,
@@ -150,11 +205,15 @@ def lint_text(
     skip_code_blocks: bool = True,
     skip_frontmatter: bool = True,
     ignore_rules: set[str] | None = None,
+    allow_words: set[str] | None = None,
 ) -> list[dict]:
     issues: list[dict] = []
     lines = text.splitlines()
     streaks: dict[str, int] = {}
     ignored = {rule.strip().upper() for rule in ignore_rules if rule.strip()} if ignore_rules else set()
+    allowed = {w.strip() for w in rules.get("allowlist", []) if str(w).strip()}
+    if allow_words:
+        allowed.update(w.strip() for w in allow_words if w.strip())
 
     frontmatter_end = _find_frontmatter_end(lines) if skip_frontmatter else -1
 
@@ -245,6 +304,8 @@ def lint_text(
 
         if not _is_suppressed("CLICHE_WORD"):
             for phrase in rules["cliches"]:
+                if phrase in allowed:
+                    continue
                 if phrase in check_line:
                     issues.append({
                         "line": idx,
@@ -297,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         help="要检测的 .md/.txt 文件、目录路径，或使用 - 从标准输入读取",
     )
     parser.add_argument("--rules", type=Path, default=DEFAULT_RULES_PATH, help="自定义 rules.json 路径")
+    parser.add_argument("--config", type=Path, default=None, help="项目配置文件路径（默认自动读取 .zh-anti-slop.json）")
     parser.add_argument(
         "--format",
         choices=["text", "json", "github"],
@@ -304,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         help="输出格式：text（默认）、json 或 github（GitHub Actions 行内注解）",
     )
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果（等同于 --format json）")
-    parser.add_argument("--max-issues", type=int, default=0, help="允许的最大问题总数（超出返回退出码 1）")
+    parser.add_argument("--max-issues", type=int, default=None, help="允许的最大问题总数（超出返回退出码 1，默认 0）")
     parser.add_argument("--include-code", action="store_true", help="同时检查 Markdown 围栏代码块内的文本")
     parser.add_argument(
         "--fix",
@@ -318,12 +380,37 @@ def main(argv: list[str] | None = None) -> int:
         metavar="RULE_ID",
         help="临时跳过指定规则 ID（可重复传入或以逗号分隔，如 CLICHE_WORD,EM_DASH）",
     )
+    parser.add_argument(
+        "--allow-word",
+        action="append",
+        default=[],
+        metavar="WORD",
+        help="将业务常用词加入白名单，避免误报（可重复传入或以逗号分隔）",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="目录扫描时跳过的通配符路径（可重复传入，如 CHANGELOG.md）",
+    )
     args = parser.parse_args(argv)
 
     if args.json and args.format and args.format != "json":
         print("错误：--json 与 --format 选项冲突，请只指定其中一种输出格式", file=sys.stderr)
         return 2
     output_format = "json" if args.json else (args.format or "text")
+
+    try:
+        config = load_config(args.config)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"错误：配置文件加载失败：{exc}", file=sys.stderr)
+        return 2
+
+    max_issues = args.max_issues if args.max_issues is not None else int(config.get("max_issues", 0))
+    cfg_ignore = [str(x) for x in (config.get("ignore_rules") or [])]
+    cfg_allow = [str(x) for x in (config.get("allowlist") or [])]
+    cfg_exclude = [str(x) for x in (config.get("exclude") or [])]
 
     if not args.rules.is_file():
         print(f"错误：找不到规则文件 {args.rules}", file=sys.stderr)
@@ -340,14 +427,16 @@ def main(argv: list[str] | None = None) -> int:
         print("错误：标准输入 (-) 不支持 --fix 原地修改", file=sys.stderr)
         return 2
 
+    exclude_patterns = [*cfg_exclude, *args.exclude]
     fs_paths = [p for p in args.paths if str(p) != "-"]
-    target_files, missing_paths = collect_target_files(fs_paths)
+    target_files, missing_paths = collect_target_files(fs_paths, exclude_patterns=exclude_patterns)
     if missing_paths:
         for missing in missing_paths:
             print(f"错误：找不到目标路径 {missing}", file=sys.stderr)
         return 2
 
-    ignored_rules = parse_ignored_rules(args.ignore_rule)
+    ignored_rules = parse_ignored_rules([*cfg_ignore, *args.ignore_rule])
+    allow_words = parse_allow_words([*cfg_allow, *args.allow_word])
     single_item_mode = len(args.paths) == 1 and (has_stdin or args.paths[0].is_file())
 
     results = []
@@ -367,11 +456,13 @@ def main(argv: list[str] | None = None) -> int:
             rules,
             skip_code_blocks=not args.include_code,
             ignore_rules=ignored_rules,
+            allow_words=allow_words,
         )
         total_issues += len(issues)
         results.append({
             "file": "<stdin>",
             "count": len(issues),
+            "density_per_1k": compute_density(stdin_content, len(issues)),
             "issues": issues,
         })
 
@@ -404,11 +495,13 @@ def main(argv: list[str] | None = None) -> int:
             rules,
             skip_code_blocks=not args.include_code,
             ignore_rules=ignored_rules,
+            allow_words=allow_words,
         )
         total_issues += len(issues)
         entry: dict = {
             "file": str(target),
             "count": len(issues),
+            "density_per_1k": compute_density(content, len(issues)),
             "issues": issues,
         }
         if args.fix and file_fix_stats is not None:
@@ -444,7 +537,10 @@ def main(argv: list[str] | None = None) -> int:
             if not issues:
                 print(f"[PASS] {res['file']}: 未检测到明显的 AI 写作痕迹。")
             else:
-                print(f"[WARN] {res['file']}: 共发现 {len(issues)} 处疑似 AI 写作痕迹：\n")
+                print(
+                    f"[WARN] {res['file']}: 共发现 {len(issues)} 处疑似 AI 写作痕迹"
+                    f"（密度 {res['density_per_1k']:g} / 千字）：\n"
+                )
                 for item in issues:
                     print(f"  第 {item['line']} 行 [{item['rule']}] {item['message']}")
         if args.fix:
@@ -456,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"（共 {fix_summary['trailing_whitespace_chars']} 个）行尾多余空格。"
             )
 
-    return 1 if total_issues > args.max_issues else 0
+    return 1 if total_issues > max_issues else 0
 
 
 def cli() -> None:

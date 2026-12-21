@@ -50,9 +50,15 @@ cat draft.md | python lint_slop.py -
 # Safely strip zero-width chars, UTF-8 BOM, and trailing spaces/tabs with a cleanup summary
 python lint_slop.py docs/ --fix
 
-# Temporarily skip specific rule IDs (repeatable or comma-separated)
+# Skip rule IDs or allowlist domain-specific terms
 python lint_slop.py article.md --ignore-rule EM_DASH
-python lint_slop.py article.md --ignore-rule CLICHE_WORD,BOLD_LIST
+python lint_slop.py article.md --allow-word 闭环,抓手
+
+# Exclude files during recursive directory scans
+python lint_slop.py docs/ --exclude "CHANGELOG.md" --exclude "legacy/*"
+
+# Load project defaults (auto-loads .zh-anti-slop.json if present)
+python lint_slop.py docs/ --config .zh-anti-slop.json
 
 # Output JSON or GitHub Actions inline annotations
 python lint_slop.py article.md --format json
@@ -109,7 +115,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: zh-anti-slop
 ```

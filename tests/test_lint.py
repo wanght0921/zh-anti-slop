@@ -10,6 +10,7 @@ from unittest import mock
 from lint_slop import (
     DEFAULT_RULES_PATH,
     collect_target_files,
+    compute_density,
     fix_text,
     format_github_annotation,
     lint_text,
@@ -320,6 +321,39 @@ class TestAntiSlopLinter(unittest.TestCase):
         with contextlib.redirect_stderr(err_out):
             code = main(["--fix", "-"])
         self.assertEqual(code, 2)
+
+    def test_allow_word_exclude_config_and_density(self):
+        text = "这里讲反馈闭环和具体数字，没有套话。"
+        self.assertEqual(len(lint_text(text, self.rules)), 1)
+        self.assertEqual(lint_text(text, self.rules, allow_words={"闭环"}), [])
+        self.assertEqual(compute_density("一二三四五", 1), 200.0)
+        self.assertEqual(compute_density("   \n\t", 0), 0.0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "legacy").mkdir()
+            kept = root / "guide.md"
+            skipped = root / "legacy" / "old.md"
+            cfg = root / ".zh-anti-slop.json"
+            kept.write_text("这里讨论业务闭环。\n", encoding="utf-8")
+            skipped.write_text("总而言之，旧文档跳过检查。\n", encoding="utf-8")
+            cfg.write_text(
+                json.dumps({"allowlist": ["闭环"], "exclude": ["legacy/*"], "max_issues": 0}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--config", str(cfg), "--format", "json", str(root)])
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(len(payload["files"]), 1)
+            self.assertEqual(payload["files"][0]["count"], 0)
+            self.assertIn("density_per_1k", payload["files"][0])
+
+            out2 = io.StringIO()
+            with contextlib.redirect_stdout(out2):
+                code2 = main(["--allow-word", "闭环", str(kept)])
+            self.assertEqual(code2, 0)
 
     def test_cli_exit_codes_json_and_multi_file(self):
         stdout, stderr = io.StringIO(), io.StringIO()
