@@ -2,6 +2,22 @@
 
 本文档记录 `zh-anti-slop` 的版本变更，版本号遵循语义化版本规范。
 
+## [v0.5.0] - 2026-12-25
+
+### 新增
+- 支持增量 Git 变更检测：`--staged` 检查暂存区新增或修改的行，`--diff-base <ref>` 对比指定 Git 引用；扫描时仍读取完整文件以保持 `BOLD_LIST` 等连续行规则准确，并启用 `core.quotepath=false` 兼容中文路径。
+- 新增 `--format markdown` 输出，生成适合 PR 评论与 GitHub Actions `$GITHUB_STEP_SUMMARY` 的汇总表格。
+- `rules.json` 新增 `AI_IN_TODAY_ERA` 开场套话规则，并补充 8 个高频词条（词表总量扩充至 48 个，结构规则扩充至 9 条）。
+- 隐形字符检测与 `--fix` 清理扩展支持 `\u2060`（零宽连接符 Word Joiner）和 `\u00ad`（软连字符）。
+
+### 修复
+- 默认跳过 Markdown 行内代码（支持单反引号与多反引号定界），避免正文引用参数或示例词时触发误报（传入 `--include-code` 时一并检查）。
+- 修复 `INVISIBLE_CHAR` 与 `--fix` 误伤 emoji ZWJ 序列（如程序员、彩虹旗等复合表情）的问题，仅检测和移除游离的零宽字符。
+
+### 改进
+- CI 工作流新增 `--format markdown` 步骤汇总输出。
+- `tests/test_lint.py` 扩充覆盖行内代码遮罩、emoji ZWJ 保留、Git 增量检测与 Markdown 输出格式。
+
 ## [v0.4.0] - 2026-12-21
 
 ### 新增

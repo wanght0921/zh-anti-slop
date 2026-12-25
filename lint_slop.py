@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 zh-anti-slop: 轻量级中文文本“去 AI 味”本地检测工具
-用法: python lint_slop.py <file_or_dir|-> [...] [--fix] [--format text|json|github]
+用法: python lint_slop.py <file_or_dir|-> [...] [--staged|--diff-base REF] [--fix] [--format text|json|github|markdown]
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,7 +24,8 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__"}
 BACKTICK_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,})[^`]*$")
 TILDE_FENCE_OPEN_RE = re.compile(r"^\s*(~{3,}).*$")
 FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
-INVISIBLE_CHAR_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+INVISIBLE_CHAR_RE = re.compile(r"[\u200b\u200c\u200d\u2060\u00ad\ufeff]")
+HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 TRAILING_WS_RE = re.compile(r"[ \t]+(?=\r?\n|$)")
 DIRECTIVE_RE = re.compile(
     r"<!--\s*anti-slop:(ignore-next-line|ignore|disable|enable)(?:\s+([A-Za-z0-9_,\s-]+))?\s*-->",
@@ -113,9 +115,176 @@ def collect_target_files(
     return collected, missing
 
 
+def _is_emoji_component(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x1F000 <= code <= 0x1FAFF
+        or 0x2600 <= code <= 0x27BF
+        or code in {0xFE0F, 0x20E3}
+    )
+
+
+def _is_emoji_zwj(text: str, index: int) -> bool:
+    if text[index] != "\u200d":
+        return False
+    if index == 0 or index + 1 >= len(text):
+        return False
+    return _is_emoji_component(text[index - 1]) and _is_emoji_component(text[index + 1])
+
+
+def mask_inline_code(line: str) -> str:
+    """用等长空格遮罩单行内的 Markdown 行内代码（支持多反引号定界），保持索引与行号不变。"""
+    if "`" not in line:
+        return line
+    chars = list(line)
+    n = len(line)
+    i = 0
+    while i < n:
+        if line[i] != "`":
+            i += 1
+            continue
+        run_end = i
+        while run_end < n and line[run_end] == "`":
+            run_end += 1
+        fence_len = run_end - i
+        close = -1
+        j = run_end
+        while j < n:
+            if line[j] == "`":
+                c_end = j
+                while c_end < n and line[c_end] == "`":
+                    c_end += 1
+                if c_end - j == fence_len:
+                    close = c_end
+                    break
+                j = c_end
+            else:
+                j += 1
+        if close != -1:
+            for k in range(i, close):
+                chars[k] = " "
+            i = close
+        else:
+            i = run_end
+    return "".join(chars)
+
+
+def parse_git_diff_added_lines(diff_text: str) -> dict[str, set[int]]:
+    """解析 git diff --unified=0 输出，返回每个文件路径新增或修改的 1-based 行号集合。"""
+    added: dict[str, set[int]] = {}
+    current_file: str | None = None
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("+++ "):
+            target = raw_line[4:].strip()
+            if target == "/dev/null":
+                current_file = None
+            elif target.startswith("b/"):
+                current_file = target[2:]
+            else:
+                current_file = target
+            continue
+        if current_file is None or not raw_line.startswith("@@ "):
+            continue
+        match = HUNK_HEADER_RE.match(raw_line)
+        if not match:
+            continue
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        if count == 0:
+            continue
+        line_set = added.setdefault(current_file, set())
+        line_set.update(range(start, start + count))
+    return added
+
+
+def collect_git_diff_targets(
+    *,
+    staged: bool,
+    diff_base: str | None,
+    scope_paths: list[Path],
+    exclude_patterns: list[str],
+) -> tuple[list[tuple[Path, str, set[int]]], Path]:
+    """调用 git diff 获取变更的 .md/.txt 文件及其新增/修改行号。"""
+    try:
+        root_proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"无法执行 git 命令：{exc}") from exc
+    if root_proc.returncode != 0:
+        raise RuntimeError(root_proc.stderr.strip() or "当前目录不在 Git 仓库内")
+    repo_root = Path(root_proc.stdout.strip())
+
+    cmd = [
+        "git",
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--unified=0",
+        "--diff-filter=ACMR",
+        "--no-color",
+    ]
+    if staged:
+        cmd.append("--cached")
+    elif diff_base:
+        cmd.append(diff_base)
+    cmd.append("--")
+
+    diff_proc = subprocess.run(
+        cmd,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if diff_proc.returncode != 0:
+        raise RuntimeError(diff_proc.stderr.strip() or "git diff 执行失败")
+
+    added_map = parse_git_diff_added_lines(diff_proc.stdout)
+    resolved_scopes = [p.resolve() for p in scope_paths]
+    targets: list[tuple[Path, str, set[int]]] = []
+    for rel_str in sorted(added_map.keys()):
+        rel_path = Path(rel_str)
+        if rel_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        if _is_excluded(rel_path, exclude_patterns):
+            continue
+        abs_path = (repo_root / rel_path).resolve()
+        if not abs_path.is_file():
+            continue
+        if resolved_scopes:
+            in_scope = any(
+                abs_path == scope or scope in abs_path.parents
+                for scope in resolved_scopes
+            )
+            if not in_scope:
+                continue
+        line_nums = added_map[rel_str]
+        if not line_nums:
+            continue
+        targets.append((abs_path, rel_path.as_posix(), line_nums))
+    return targets, repo_root
+
+
 def fix_text(text: str) -> tuple[str, dict[str, int]]:
-    """清理文本中的零宽隐形字符、UTF-8 BOM 和行尾多余空格，保留原有换行符。"""
-    cleaned, invisible_removed = INVISIBLE_CHAR_RE.subn("", text)
+    """清理文本中的游离零宽隐形字符、UTF-8 BOM 和行尾多余空格，保留 emoji ZWJ 与原有换行符。"""
+    invisible_removed = 0
+
+    def _strip_invisible(match: re.Match[str]) -> str:
+        nonlocal invisible_removed
+        if _is_emoji_zwj(text, match.start()):
+            return match.group(0)
+        invisible_removed += 1
+        return ""
+
+    cleaned = INVISIBLE_CHAR_RE.sub(_strip_invisible, text)
 
     trailing_lines = 0
     trailing_chars = 0
@@ -176,6 +345,35 @@ def format_github_annotation(file_label: str, item: dict) -> str:
     title = _escape_github_property(item["rule"])
     message = _escape_github_data(item["message"])
     return f"::warning file={norm_file},line={item['line']},title={title}::{message}"
+
+
+def _escape_md_cell(value: str) -> str:
+    return value.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def format_markdown_report(results: list[dict], total_issues: int) -> str:
+    if total_issues == 0:
+        return (
+            "### zh-anti-slop 检查结果\n\n"
+            f"已检查 {len(results)} 个目标，未检测到明显的 AI 写作痕迹。"
+        )
+    lines = [
+        "### zh-anti-slop 检查结果",
+        "",
+        f"已检查 {len(results)} 个目标，共发现 **{total_issues}** 处疑似 AI 写作痕迹。",
+        "",
+        "| 文件 | 行号 | 规则 | 密度 (/千字) | 说明 |",
+        "| --- | ---: | --- | ---: | --- |",
+    ]
+    for res in results:
+        file_cell = _escape_md_cell(res["file"].replace("\\", "/"))
+        density_cell = f"{res['density_per_1k']:g}"
+        for item in res["issues"]:
+            msg_cell = _escape_md_cell(item["message"])
+            lines.append(
+                f"| `{file_cell}` | {item['line']} | `{item['rule']}` | {density_cell} | {msg_cell} |"
+            )
+    return "\n".join(lines)
 
 
 def parse_allow_words(raw_values: list[str] | None) -> set[str]:
@@ -291,6 +489,7 @@ def lint_text(
         check_line = DIRECTIVE_RE.sub("", line) if directive_found else line
         if directive_found and not check_line.strip():
             continue
+        style_line = mask_inline_code(check_line) if skip_code_blocks else check_line
 
         def _is_suppressed(rule_id: str) -> bool:
             upper = rule_id.upper()
@@ -306,7 +505,7 @@ def lint_text(
             for phrase in rules["cliches"]:
                 if phrase in allowed:
                     continue
-                if phrase in check_line:
+                if phrase in style_line:
                     issues.append({
                         "line": idx,
                         "rule": "CLICHE_WORD",
@@ -319,7 +518,24 @@ def lint_text(
             rule_id = pat["id"]
             if _is_suppressed(rule_id):
                 continue
-            match = pat["regex"].search(check_line)
+            if rule_id == "INVISIBLE_CHAR":
+                hit = next(
+                    (
+                        m
+                        for m in pat["regex"].finditer(check_line)
+                        if not _is_emoji_zwj(check_line, m.start())
+                    ),
+                    None,
+                )
+                if hit:
+                    issues.append({
+                        "line": idx,
+                        "rule": rule_id,
+                        "match": hit.group(0),
+                        "message": pat["description"],
+                    })
+                continue
+            match = pat["regex"].search(style_line)
             if not match:
                 continue
             min_streak = pat["min_streak"]
@@ -353,21 +569,33 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="检测中文文本中的常见 AI 写作痕迹")
     parser.add_argument(
         "paths",
-        nargs="+",
+        nargs="*",
         type=Path,
-        help="要检测的 .md/.txt 文件、目录路径，或使用 - 从标准输入读取",
+        help="要检测的 .md/.txt 文件、目录路径，或使用 - 从标准输入读取（使用 --staged/--diff-base 时可省略）",
     )
     parser.add_argument("--rules", type=Path, default=DEFAULT_RULES_PATH, help="自定义 rules.json 路径")
     parser.add_argument("--config", type=Path, default=None, help="项目配置文件路径（默认自动读取 .zh-anti-slop.json）")
     parser.add_argument(
         "--format",
-        choices=["text", "json", "github"],
+        choices=["text", "json", "github", "markdown"],
         default=None,
-        help="输出格式：text（默认）、json 或 github（GitHub Actions 行内注解）",
+        help="输出格式：text（默认）、json、github 或 markdown",
     )
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果（等同于 --format json）")
     parser.add_argument("--max-issues", type=int, default=None, help="允许的最大问题总数（超出返回退出码 1，默认 0）")
-    parser.add_argument("--include-code", action="store_true", help="同时检查 Markdown 围栏代码块内的文本")
+    parser.add_argument("--include-code", action="store_true", help="同时检查 Markdown 围栏代码块与行内代码中的文本")
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="仅检查 Git 暂存区中新增或修改的行（仍基于全文计算连续规则）",
+    )
+    parser.add_argument(
+        "--diff-base",
+        type=str,
+        default=None,
+        metavar="REF",
+        help="仅检查相对指定 Git 引用的新增或修改行（如 origin/main 或 HEAD~1）",
+    )
     parser.add_argument(
         "--fix",
         action="store_true",
@@ -423,21 +651,49 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     has_stdin = any(str(p) == "-" for p in args.paths)
+    diff_mode = args.staged or (args.diff_base is not None)
+    if args.staged and args.diff_base is not None:
+        print("错误：--staged 与 --diff-base 不能同时使用", file=sys.stderr)
+        return 2
+    if not diff_mode and not args.paths:
+        print("错误：请至少提供一个文件或目录路径，或使用 --staged / --diff-base", file=sys.stderr)
+        return 2
     if has_stdin and args.fix:
         print("错误：标准输入 (-) 不支持 --fix 原地修改", file=sys.stderr)
+        return 2
+    if diff_mode and has_stdin:
+        print("错误：--staged / --diff-base 不能与标准输入 (-) 同时使用", file=sys.stderr)
+        return 2
+    if diff_mode and args.fix:
+        print("错误：--staged / --diff-base 暂不支持与 --fix 同时使用", file=sys.stderr)
         return 2
 
     exclude_patterns = [*cfg_exclude, *args.exclude]
     fs_paths = [p for p in args.paths if str(p) != "-"]
-    target_files, missing_paths = collect_target_files(fs_paths, exclude_patterns=exclude_patterns)
-    if missing_paths:
-        for missing in missing_paths:
-            print(f"错误：找不到目标路径 {missing}", file=sys.stderr)
-        return 2
+    diff_targets: list[tuple[Path, str, set[int]]] = []
+    if diff_mode:
+        try:
+            diff_targets, _ = collect_git_diff_targets(
+                staged=args.staged,
+                diff_base=args.diff_base,
+                scope_paths=fs_paths,
+                exclude_patterns=exclude_patterns,
+            )
+        except RuntimeError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        target_files = [item[0] for item in diff_targets]
+        missing_paths = []
+    else:
+        target_files, missing_paths = collect_target_files(fs_paths, exclude_patterns=exclude_patterns)
+        if missing_paths:
+            for missing in missing_paths:
+                print(f"错误：找不到目标路径 {missing}", file=sys.stderr)
+            return 2
 
     ignored_rules = parse_ignored_rules([*cfg_ignore, *args.ignore_rule])
     allow_words = parse_allow_words([*cfg_allow, *args.allow_word])
-    single_item_mode = len(args.paths) == 1 and (has_stdin or args.paths[0].is_file())
+    single_item_mode = (not diff_mode) and len(args.paths) == 1 and (has_stdin or args.paths[0].is_file())
 
     results = []
     total_issues = 0
@@ -466,7 +722,13 @@ def main(argv: list[str] | None = None) -> int:
             "issues": issues,
         })
 
-    for target in target_files:
+    file_entries: list[tuple[Path, str, set[int] | None]]
+    if diff_mode:
+        file_entries = [(abs_p, label, lines) for abs_p, label, lines in diff_targets]
+    else:
+        file_entries = [(target, str(target), None) for target in target_files]
+
+    for target, display_label, allowed_lines in file_entries:
         try:
             with target.open("r", encoding="utf-8", newline="") as fh:
                 content = fh.read()
@@ -497,9 +759,11 @@ def main(argv: list[str] | None = None) -> int:
             ignore_rules=ignored_rules,
             allow_words=allow_words,
         )
+        if allowed_lines is not None:
+            issues = [item for item in issues if item["line"] in allowed_lines]
         total_issues += len(issues)
         entry: dict = {
-            "file": str(target),
+            "file": display_label,
             "count": len(issues),
             "density_per_1k": compute_density(content, len(issues)),
             "issues": issues,
@@ -522,6 +786,8 @@ def main(argv: list[str] | None = None) -> int:
         for res in results:
             for item in res["issues"]:
                 print(format_github_annotation(res["file"], item))
+    elif output_format == "markdown":
+        print(format_markdown_report(results, total_issues))
     else:
         if not results:
             print("[PASS] 未找到可检测的 .md 或 .txt 文件。")

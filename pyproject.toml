@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zh-anti-slop"
-version = "0.4.0"
+version = "0.5.0"
 description = "Lightweight Chinese anti-AI-slop writing rules and zero-dependency linter"
 readme = "README.md"
 license = { text = "MIT" }

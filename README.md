@@ -40,10 +40,14 @@ zh-anti-slop docs/
 # 递归扫描整个目录下的 .md 和 .txt 文件（自动跳过 .git、node_modules、__pycache__）
 python lint_slop.py docs/
 
+# 仅检查 Git 暂存区或指定分支差异中的新增/修改行（仍按全文计算连续列表规则）
+python lint_slop.py --staged
+python lint_slop.py --diff-base origin/main
+
 # 从标准输入读取内容（便于接入编辑器或脚本管道）
 cat draft.md | python lint_slop.py -
 
-# 自动清理零宽隐形字符、UTF-8 BOM 与行尾多余空格，并输出清理统计
+# 自动清理游离零宽隐形字符、软连字符、UTF-8 BOM 与行尾多余空格（保留 emoji ZWJ）
 python lint_slop.py docs/ --fix
 
 # 按规则 ID 或业务白名单词跳过检测（避免领域术语误报）
@@ -56,14 +60,15 @@ python lint_slop.py docs/ --exclude "CHANGELOG.md" --exclude "legacy/*"
 # 指定项目配置文件（默认自动读取 .zh-anti-slop.json）
 python lint_slop.py docs/ --config .zh-anti-slop.json
 
-# 输出 JSON 或 GitHub Actions 行内注解
+# 输出 JSON、GitHub Actions 行内注解或 Markdown 汇总表
 python lint_slop.py article.md --format json
 python lint_slop.py docs/ --format github
+python lint_slop.py docs/ --format markdown
 
 # 放宽阈值：允许最多 2 处提示，超出时返回退出码 1
 python lint_slop.py article.md --max-issues 2
 
-# 指定自定义规则文件，或连同 Markdown 代码块一起检查
+# 指定自定义规则文件，或连同 Markdown 围栏代码块与行内代码一起检查
 python lint_slop.py article.md --rules custom_rules.json --include-code
 ```
 
@@ -71,7 +76,7 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 
 ## 行内忽略指令与语法跳过
 
-脚本默认跳过 Markdown 开头的 YAML Frontmatter（`--- ... ---`）以及围栏代码块（`` ``` `` 与 `~~~`），避免把博客元信息或代码注释误报为套话。
+脚本默认跳过 Markdown 开头的 YAML Frontmatter（`--- ... ---`）、围栏代码块（`` ``` `` 与 `~~~`）以及行内代码片段，避免把博客元信息、代码注释或示例词误报为套话。
 
 如果正文里个别引文或规则示例确需保留原文，可以使用 HTML 注释指令按行或按区块跳过检查：
 
@@ -88,19 +93,20 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 
 ## 内置检测规则
 
-规则定义位于 [rules.json](rules.json)，默认包含 40 个高频套话词条与 8 条结构正则规则：
+规则定义位于 [rules.json](rules.json)，默认包含 48 个高频套话词条与 9 条结构正则规则：
 
 | 规则 ID | 检测内容 | 默认触发条件 |
 | --- | --- | --- |
-| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 40 个词条，见 `rules.json`） | 单行命中即提示 |
+| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 48 个词条，见 `rules.json`） | 单行命中即提示 |
 | `AI_CONTRAST` | 高频对称否定转折句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_PROGRESSIVE` | 高频对称递进句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_TRIPLE_PARALLEL` | 高频三段式排比结构（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_RATHER_THAN` | 高频比较修辞套式（具体正则见 `rules.json`） | 单行命中即提示 |
+| `AI_IN_TODAY_ERA` | 空泛时代或背景开场套话（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_CHATBOT_FILLER` | 复制粘贴残留的 AI 对话客套话（如寒暄开头或礼貌收尾） | 单行命中即提示 |
 | `BOLD_LIST` | 连续“列表项 + 加粗小标题 + 冒号”模板（支持无序与有序列表） | 连续出现 3 行及以上 |
 | `EM_DASH` | 同一行内出现多处长破折号或 3 个以上连续破折号 | 单行命中即提示（单个正常中文破折号不报错） |
-| `INVISIBLE_CHAR` | 零宽空格、零宽连接符或 UTF-8 BOM 等复制残留 | 单行命中即提示 |
+| `INVISIBLE_CHAR` | 游离零宽字符、软连字符或 UTF-8 BOM（保留 emoji ZWJ 复合表情） | 单行命中即提示 |
 
 你可以直接编辑 `rules.json`，或通过 `--rules` 传入团队专属规则文件。
 
@@ -113,7 +119,7 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: zh-anti-slop
 ```

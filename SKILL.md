@@ -21,6 +21,8 @@ description: 改写中文文档、文章与说明以消除高频 AI 写作痕迹
 
 ```bash
 python lint_slop.py <目标文件或目录>
+# 仅检查当前 Git 暂存区变更时可使用：
+python lint_slop.py --staged
 ```
 
 4. 如脚本仍有警告，逐行对照定位并改写；若个别引文或规则示例确需保留原文，在对应行添加 `<!-- anti-slop:ignore -->` 并在说明中注明原因。

@@ -44,10 +44,14 @@ zh-anti-slop docs/
 # Recursively scan all .md and .txt files in a directory (skips .git, node_modules, __pycache__)
 python lint_slop.py docs/
 
+# Lint only added/modified lines in git staged changes or against a ref (multi-line streaks still use full-file context)
+python lint_slop.py --staged
+python lint_slop.py --diff-base origin/main
+
 # Lint content from standard input
 cat draft.md | python lint_slop.py -
 
-# Safely strip zero-width chars, UTF-8 BOM, and trailing spaces/tabs with a cleanup summary
+# Safely strip stray zero-width chars, soft hyphens, UTF-8 BOM, and trailing spaces/tabs (preserves emoji ZWJ)
 python lint_slop.py docs/ --fix
 
 # Skip rule IDs or allowlist domain-specific terms
@@ -60,14 +64,15 @@ python lint_slop.py docs/ --exclude "CHANGELOG.md" --exclude "legacy/*"
 # Load project defaults (auto-loads .zh-anti-slop.json if present)
 python lint_slop.py docs/ --config .zh-anti-slop.json
 
-# Output JSON or GitHub Actions inline annotations
+# Output JSON, GitHub Actions inline annotations, or a Markdown summary table
 python lint_slop.py article.md --format json
 python lint_slop.py docs/ --format github
+python lint_slop.py docs/ --format markdown
 
 # Allow up to N findings before failing with exit code 1
 python lint_slop.py article.md --max-issues 2
 
-# Use a custom rules file or include fenced code blocks
+# Use a custom rules file or include fenced code blocks and inline code spans
 python lint_slop.py article.md --rules custom_rules.json --include-code
 ```
 
@@ -75,7 +80,7 @@ Exit codes: `0` when total issues are within `--max-issues`, `1` when exceeded, 
 
 ## Frontmatter & Inline Ignore Directives
 
-Leading YAML frontmatter (`--- ... ---`) and fenced Markdown code blocks (`` ``` `` and `~~~`) are skipped automatically.
+Leading YAML frontmatter (`--- ... ---`), fenced Markdown code blocks (`` ``` `` and `~~~`), and inline Markdown code spans are skipped automatically.
 
 To suppress legitimate quotes or examples inside prose, use HTML comment directives:
 
@@ -92,19 +97,20 @@ Everything in this block is skipped.
 
 ## Built-in Rules
 
-Rules are configured in [rules.json](rules.json) (40 cliché phrases and 8 structural patterns):
+Rules are configured in [rules.json](rules.json) (48 cliché phrases and 9 structural patterns):
 
 | Rule ID | What It Catches | Trigger |
 | --- | --- | --- |
-| `CLICHE_WORD` | 40 high-frequency Chinese AI filler phrases and corporate buzzwords | Any line match |
+| `CLICHE_WORD` | 48 high-frequency Chinese AI filler phrases and corporate buzzwords | Any line match |
 | `AI_CONTRAST` | Overused "not A, but B" parallel contrast clauses | Any line match |
 | `AI_PROGRESSIVE` | Overused "not only A, but also B" progressive clauses | Any line match |
 | `AI_TRIPLE_PARALLEL` | Formulaic three-step "from A to B, and further to C" parallelism | Any line match |
 | `AI_RATHER_THAN` | Formulaic "rather than A, better called B" rhetorical contrast | Any line match |
+| `AI_IN_TODAY_ERA` | Generic "in today's ... era/context" boilerplate openers | Any line match |
 | `AI_CHATBOT_FILLER` | Uncleaned chatbot openers/closers accidentally pasted into docs | Any line match |
 | `BOLD_LIST` | Consecutive bullet or numbered items starting with bold colon headings | 3+ consecutive items |
 | `EM_DASH` | Multiple em-dashes on the same line or 3+ consecutive U+2014 dashes | Any line match (a single standard Chinese `——` is allowed) |
-| `INVISIBLE_CHAR` | Zero-width characters (`\u200b`–`\u200d`) and UTF-8 BOM (`\ufeff`) artifacts | Any line match |
+| `INVISIBLE_CHAR` | Stray zero-width characters, soft hyphens, and UTF-8 BOM (preserves emoji ZWJ sequences) | Any line match |
 
 ## pre-commit & GitHub Actions
 
@@ -115,7 +121,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: zh-anti-slop
 ```

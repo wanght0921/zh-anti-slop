@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,9 +15,12 @@ from lint_slop import (
     compute_density,
     fix_text,
     format_github_annotation,
+    format_markdown_report,
     lint_text,
     load_rules,
     main,
+    mask_inline_code,
+    parse_git_diff_added_lines,
 )
 
 TESTS_DIR = Path(__file__).parent
@@ -306,6 +311,146 @@ class TestAntiSlopLinter(unittest.TestCase):
         with contextlib.redirect_stderr(err_out):
             conflict_code = main(["--json", "--format", "github", str(TESTS_DIR / "sample_human.md")])
         self.assertEqual(conflict_code, 2)
+
+    def test_v050_rules_and_in_today_era(self):
+        cliches = [
+            "总的来说",
+            "简而言之",
+            "毋庸讳言",
+            "降本增效",
+            "保驾护航",
+            "行稳致远",
+            "顶层设计",
+            "举足轻重",
+        ]
+        for phrase in cliches:
+            issues = lint_text(f"这段文字包含{phrase}作为测试。", self.rules)
+            matches = {item["match"] for item in issues}
+            self.assertIn(phrase, matches, f"未检测到 v0.5.0 词条: {phrase}")
+
+        opener = lint_text("在当今大模型高速发展的时代下，研发效率被重新定义。", self.rules)
+        self.assertEqual([i["rule"] for i in opener], ["AI_IN_TODAY_ERA"])
+
+    def test_skips_inline_code_spans_and_keeps_invisible_check(self):
+        line = "参数传入 `闭环` 或 ``总而言之`` 时跳过，但正文 毫无疑问 会被检出。"
+        self.assertEqual(len(mask_inline_code(line)), len(line))
+        issues = lint_text(line, self.rules)
+        self.assertEqual([i["match"] for i in issues], ["毫无疑问"])
+
+        included = lint_text(line, self.rules, skip_code_blocks=False)
+        self.assertEqual({i["match"] for i in included}, {"闭环", "总而言之", "毫无疑问"})
+
+        unmatched = "这里有一个孤立反引号 ` 总而言之 仍应检出。"
+        self.assertEqual([i["match"] for i in lint_text(unmatched, self.rules)], ["总而言之"])
+
+        invisible_in_code = "示例 `正常词\u200b` 里仍应检测游离零宽字符。"
+        self.assertEqual([i["rule"] for i in lint_text(invisible_in_code, self.rules)], ["INVISIBLE_CHAR"])
+
+    def test_preserves_emoji_zwj_and_cleans_word_joiner_soft_hyphen(self):
+        emoji_text = "值班工程师 👨‍💻 与团队 🏳️‍🌈 昨天完成了回滚。\n"
+        self.assertEqual(lint_text(emoji_text, self.rules), [])
+        cleaned, stats = fix_text(emoji_text)
+        self.assertEqual(cleaned, emoji_text)
+        self.assertEqual(stats["invisible_removed"], 0)
+
+        dirty_text = "工程师 👨‍💻\u200b 正文\u2060软连\u00ad字符\u200d测试。\n"
+        self.assertEqual([i["rule"] for i in lint_text(dirty_text, self.rules)], ["INVISIBLE_CHAR"])
+        cleaned_dirty, dirty_stats = fix_text(dirty_text)
+        self.assertEqual(cleaned_dirty, "工程师 👨‍💻 正文软连字符测试。\n")
+        self.assertEqual(dirty_stats["invisible_removed"], 4)
+
+    def test_markdown_format_output_and_pipe_escape(self):
+        clean_md = format_markdown_report([{"file": "a.md", "density_per_1k": 0.0, "issues": []}], 0)
+        self.assertIn("未检测到明显的 AI 写作痕迹", clean_md)
+
+        dirty_md = format_markdown_report(
+            [{
+                "file": r"docs\a.md",
+                "density_per_1k": 12.5,
+                "issues": [{"line": 3, "rule": "CLICHE_WORD", "message": "命中 A|B"}],
+            }],
+            1,
+        )
+        self.assertIn("| `docs/a.md` | 3 | `CLICHE_WORD` | 12.5 | 命中 A\\|B |", dirty_md)
+
+        md_out = io.StringIO()
+        with contextlib.redirect_stdout(md_out):
+            code = main(["--format", "markdown", str(TESTS_DIR / "sample_ai.md")])
+        self.assertEqual(code, 1)
+        self.assertIn("| 文件 | 行号 | 规则 | 密度 (/千字) | 说明 |", md_out.getvalue())
+
+    def test_git_diff_parser_and_incremental_cli(self):
+        sample_diff = (
+            "diff --git a/docs/复盘.md b/docs/复盘.md\n"
+            "+++ b/docs/复盘.md\n"
+            "@@ -1,2 +1,0 @@\n"
+            "@@ -5 +4,2 @@\n"
+            "@@ -10,0 +12 @@\n"
+            "+++ /dev/null\n"
+            "@@ -1 +1,3 @@\n"
+        )
+        parsed = parse_git_diff_added_lines(sample_diff)
+        self.assertEqual(parsed, {"docs/复盘.md": {4, 5, 12}})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            doc = repo / "复盘.md"
+            doc.write_text(
+                "总而言之，这是历史遗留的第一行。\n"
+                "- **旧条一**：内容一\n"
+                "- **旧条二**：内容二\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True, env=env)
+
+            # 只新增第 4 行加粗列表项，应触发连续第 3 行的 BOLD_LIST，而不重复报第 1 行历史套话
+            doc.write_text(
+                "总而言之，这是历史遗留的第一行。\n"
+                "- **旧条一**：内容一\n"
+                "- **旧条二**：内容二\n"
+                "- **新增三**：内容三\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "复盘.md"], cwd=repo, check=True, capture_output=True)
+
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(repo)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = main(["--staged", "--format", "json"])
+                self.assertEqual(code, 1)
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload["total_count"], 1)
+                self.assertEqual(payload["files"][0]["file"], "复盘.md")
+                self.assertEqual(payload["files"][0]["issues"][0]["line"], 4)
+                self.assertEqual(payload["files"][0]["issues"][0]["rule"], "BOLD_LIST")
+
+                subprocess.run(["git", "commit", "-m", "add third"], cwd=repo, check=True, capture_output=True, env=env)
+                out_base = io.StringIO()
+                with contextlib.redirect_stdout(out_base):
+                    code_base = main(["--diff-base", "HEAD~1", "--format", "json"])
+                self.assertEqual(code_base, 1)
+                payload_base = json.loads(out_base.getvalue())
+                self.assertEqual(payload_base["total_count"], 1)
+                self.assertEqual(payload_base["files"][0]["issues"][0]["line"], 4)
+
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(main(["--staged", "--diff-base", "HEAD~1"]), 2)
+                    self.assertEqual(main(["--staged", "--fix"]), 2)
+                    self.assertEqual(main(["--staged", "-"]), 2)
+            finally:
+                os.chdir(old_cwd)
 
     def test_stdin_input_and_fix_rejection(self):
         fake_stdin = io.StringIO("总而言之，这是一段来自管道的文本。\n")
