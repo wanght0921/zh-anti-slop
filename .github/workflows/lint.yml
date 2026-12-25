@@ -26,6 +26,10 @@ jobs:
       - name: Self-check clean docs (GitHub annotations)
         run: python lint_slop.py --format github tests/sample_human.md README.md README_EN.md CHANGELOG.md CONTRIBUTING.md SKILL.md
 
+      - name: Write Markdown summary
+        if: matrix.python-version == '3.12'
+        run: python lint_slop.py --format markdown tests/sample_human.md README.md README_EN.md CHANGELOG.md CONTRIBUTING.md SKILL.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify package installation and CLI entry point
         if: matrix.python-version == '3.12'
         run: |
