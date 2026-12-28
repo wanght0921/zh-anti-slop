@@ -11,8 +11,10 @@ from unittest import mock
 
 from lint_slop import (
     DEFAULT_RULES_PATH,
+    __version__,
     collect_target_files,
     compute_density,
+    find_config_path,
     fix_text,
     format_github_annotation,
     format_markdown_report,
@@ -21,6 +23,7 @@ from lint_slop import (
     main,
     mask_inline_code,
     parse_git_diff_added_lines,
+    summarize_by_rule,
 )
 
 TESTS_DIR = Path(__file__).parent
@@ -516,6 +519,65 @@ class TestAntiSlopLinter(unittest.TestCase):
         self.assertEqual(len(payload["files"]), 2)
         self.assertEqual(payload["files"][0]["count"], 0)
         self.assertGreaterEqual(payload["total_count"], 10)
+        self.assertIn("CLICHE_WORD", payload["by_rule"])
+
+    def test_v060_cliches_version_init_upward_config_and_summary(self):
+        for phrase in ("重中之重", "如前所述", "久久为功", "脱颖而出", "焕然一新", "有目共睹"):
+            issues = lint_text(f"这段测试包含{phrase}表达。", self.rules)
+            self.assertIn(phrase, {i["match"] for i in issues}, f"未检测到 v0.6.0 词条: {phrase}")
+
+        ver_out = io.StringIO()
+        with contextlib.redirect_stdout(ver_out), self.assertRaises(SystemExit) as ctx:
+            main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn(__version__, ver_out.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / ".git").mkdir()
+            sub = repo / "docs" / "guides"
+            sub.mkdir(parents=True)
+            cfg = repo / ".zh-anti-slop.json"
+
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(repo)
+                init_out = io.StringIO()
+                with contextlib.redirect_stdout(init_out):
+                    self.assertEqual(main(["--init"]), 0)
+                self.assertTrue(cfg.is_file())
+                err_out = io.StringIO()
+                with contextlib.redirect_stderr(err_out):
+                    self.assertEqual(main(["--init"]), 2)
+
+                cfg.write_text(json.dumps({"allowlist": ["闭环"]}, ensure_ascii=False), encoding="utf-8")
+                self.assertEqual(find_config_path(sub), cfg.resolve())
+                note = sub / "note.md"
+                note.write_text("这里保留业务闭环。\n", encoding="utf-8")
+                os.chdir(sub)
+                sub_out = io.StringIO()
+                with contextlib.redirect_stdout(sub_out):
+                    self.assertEqual(main([str(note)]), 0)
+            finally:
+                os.chdir(old_cwd)
+
+        with tempfile.TemporaryDirectory() as outside_dir:
+            outer = Path(outside_dir)
+            (outer / ".zh-anti-slop.json").write_text("{}", encoding="utf-8")
+            nested_repo = outer / "proj"
+            (nested_repo / ".git").mkdir(parents=True)
+            nested_sub = nested_repo / "sub"
+            nested_sub.mkdir()
+            self.assertIsNone(find_config_path(nested_sub))
+
+        sum_out = io.StringIO()
+        with contextlib.redirect_stdout(sum_out):
+            code = main(["--summary", str(TESTS_DIR / "sample_ai.md")])
+        self.assertEqual(code, 1)
+        self.assertIn("[STATS] 命中分布：", sum_out.getvalue())
+
+        counts = summarize_by_rule([{"issues": [{"rule": "EM_DASH"}, {"rule": "CLICHE_WORD"}, {"rule": "CLICHE_WORD"}]}])
+        self.assertEqual(list(counts.items()), [("CLICHE_WORD", 2), ("EM_DASH", 1)])
 
 
 if __name__ == "__main__":
