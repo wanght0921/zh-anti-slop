@@ -16,8 +16,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+__version__ = "0.6.0"
 DEFAULT_RULES_PATH = Path(__file__).with_name("rules.json")
 DEFAULT_CONFIG_NAME = ".zh-anti-slop.json"
+STARTER_CONFIG = {
+    "max_issues": 0,
+    "allowlist": [],
+    "ignore_rules": [],
+    "exclude": ["CHANGELOG.md", "node_modules/*"],
+}
 SUPPORTED_EXTENSIONS = {".md", ".txt"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__"}
 
@@ -50,19 +57,49 @@ def load_rules(rules_path: Path) -> dict:
     }
 
 
-def load_config(config_path: Path | None) -> dict:
+def find_config_path(start_dir: Path | None = None) -> Path | None:
+    """从当前目录向上查找 .zh-anti-slop.json，遇到 .git 根目录后停止。"""
+    current = (start_dir or Path.cwd()).resolve()
+    for directory in (current, *current.parents):
+        candidate = directory / DEFAULT_CONFIG_NAME
+        if candidate.is_file():
+            return candidate
+        if (directory / ".git").exists():
+            break
+    return None
+
+
+def load_config(config_path: Path | None, start_dir: Path | None = None) -> dict:
     target = config_path
     if target is None:
-        candidate = Path.cwd() / DEFAULT_CONFIG_NAME
-        if not candidate.is_file():
+        target = find_config_path(start_dir)
+        if target is None:
             return {}
-        target = candidate
     elif not target.is_file():
         raise FileNotFoundError(f"找不到配置文件 {target}")
     data = json.loads(target.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError(f"配置文件应为 JSON 对象：{target}")
     return data
+
+
+def summarize_by_rule(results: list[dict]) -> dict[str, int]:
+    """统计所有检测结果中各规则 ID 的命中次数，按次数降序排列。"""
+    counts: dict[str, int] = {}
+    for res in results:
+        for item in res["issues"]:
+            rule_id = item["rule"]
+            counts[rule_id] = counts.get(rule_id, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def init_config_file(target: Path) -> None:
+    if target.exists():
+        raise FileExistsError(f"配置文件已存在：{target}")
+    target.write_text(
+        json.dumps(STARTER_CONFIG, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _is_excluded(path: Path, exclude_patterns: list[str]) -> bool:
@@ -357,10 +394,13 @@ def format_markdown_report(results: list[dict], total_issues: int) -> str:
             "### zh-anti-slop 检查结果\n\n"
             f"已检查 {len(results)} 个目标，未检测到明显的 AI 写作痕迹。"
         )
+    by_rule = summarize_by_rule(results)
+    breakdown = "、".join(f"`{rule}`: {count}" for rule, count in by_rule.items())
     lines = [
         "### zh-anti-slop 检查结果",
         "",
         f"已检查 {len(results)} 个目标，共发现 **{total_issues}** 处疑似 AI 写作痕迹。",
+        f"命中分布：{breakdown}",
         "",
         "| 文件 | 行号 | 规则 | 密度 (/千字) | 说明 |",
         "| --- | ---: | --- | ---: | --- |",
@@ -567,11 +607,22 @@ def lint_text(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="检测中文文本中的常见 AI 写作痕迹")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "paths",
         nargs="*",
         type=Path,
-        help="要检测的 .md/.txt 文件、目录路径，或使用 - 从标准输入读取（使用 --staged/--diff-base 时可省略）",
+        help="要检测的 .md/.txt 文件、目录路径，或使用 - 从标准输入读取（使用 --staged/--diff-base/--init 时可省略）",
+    )
+    parser.add_argument(
+        "--init",
+        action="store_true",
+        help="在当前目录生成初始 .zh-anti-slop.json 配置文件（若已存在则不覆盖）",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="在文本输出末尾补充按规则汇总的命中统计",
     )
     parser.add_argument("--rules", type=Path, default=DEFAULT_RULES_PATH, help="自定义 rules.json 路径")
     parser.add_argument("--config", type=Path, default=None, help="项目配置文件路径（默认自动读取 .zh-anti-slop.json）")
@@ -623,6 +674,16 @@ def main(argv: list[str] | None = None) -> int:
         help="目录扫描时跳过的通配符路径（可重复传入，如 CHANGELOG.md）",
     )
     args = parser.parse_args(argv)
+
+    if args.init:
+        target_cfg = args.config or (Path.cwd() / DEFAULT_CONFIG_NAME)
+        try:
+            init_config_file(target_cfg)
+        except (OSError, FileExistsError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        print(f"[INIT] 已生成配置文件：{target_cfg}")
+        return 0
 
     if args.json and args.format and args.format != "json":
         print("错误：--json 与 --format 选项冲突，请只指定其中一种输出格式", file=sys.stderr)
@@ -772,13 +833,16 @@ def main(argv: list[str] | None = None) -> int:
             entry["fixed"] = file_fix_stats
         results.append(entry)
 
+    by_rule = summarize_by_rule(results)
+
     if output_format == "json":
         if single_item_mode and len(results) == 1:
             payload = dict(results[0])
+            payload["by_rule"] = by_rule
             if args.fix:
                 payload["fix_summary"] = fix_summary
         else:
-            payload = {"total_count": total_issues, "files": results}
+            payload = {"total_count": total_issues, "by_rule": by_rule, "files": results}
             if args.fix:
                 payload["fix_summary"] = fix_summary
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -809,6 +873,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 for item in issues:
                     print(f"  第 {item['line']} 行 [{item['rule']}] {item['message']}")
+        if total_issues > 0 and (args.summary or len(results) > 1):
+            breakdown = "，".join(f"{rule}={count}" for rule, count in by_rule.items())
+            print(f"[STATS] 命中分布：{breakdown}")
         if args.fix:
             print(
                 f"[FIX] 清理统计：共检查 {fix_summary['files_checked']} 个文件，"

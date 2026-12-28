@@ -61,11 +61,16 @@ python lint_slop.py article.md --allow-word 闭环,抓手
 # Exclude files during recursive directory scans
 python lint_slop.py docs/ --exclude "CHANGELOG.md" --exclude "legacy/*"
 
-# Load project defaults (auto-loads .zh-anti-slop.json if present)
+# Create a starter .zh-anti-slop.json config and check CLI version
+python lint_slop.py --init
+python lint_slop.py --version
+
+# Load project defaults (walks upward to locate .zh-anti-slop.json, stopping at .git)
 python lint_slop.py docs/ --config .zh-anti-slop.json
 
 # Output JSON, GitHub Actions inline annotations, or a Markdown summary table
 python lint_slop.py article.md --format json
+python lint_slop.py article.md --summary
 python lint_slop.py docs/ --format github
 python lint_slop.py docs/ --format markdown
 
@@ -97,11 +102,11 @@ Everything in this block is skipped.
 
 ## Built-in Rules
 
-Rules are configured in [rules.json](rules.json) (48 cliché phrases and 9 structural patterns):
+Rules are configured in [rules.json](rules.json) (54 cliché phrases and 9 structural patterns):
 
 | Rule ID | What It Catches | Trigger |
 | --- | --- | --- |
-| `CLICHE_WORD` | 48 high-frequency Chinese AI filler phrases and corporate buzzwords | Any line match |
+| `CLICHE_WORD` | 54 high-frequency Chinese AI filler phrases and corporate buzzwords | Any line match |
 | `AI_CONTRAST` | Overused "not A, but B" parallel contrast clauses | Any line match |
 | `AI_PROGRESSIVE` | Overused "not only A, but also B" progressive clauses | Any line match |
 | `AI_TRIPLE_PARALLEL` | Formulaic three-step "from A to B, and further to C" parallelism | Any line match |
@@ -121,7 +126,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.5.0
+    rev: v0.6.0
     hooks:
       - id: zh-anti-slop
 ```

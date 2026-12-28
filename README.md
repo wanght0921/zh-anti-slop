@@ -57,11 +57,16 @@ python lint_slop.py article.md --allow-word 闭环,抓手
 # 扫描目录时排除特定文件或历史文档
 python lint_slop.py docs/ --exclude "CHANGELOG.md" --exclude "legacy/*"
 
-# 指定项目配置文件（默认自动读取 .zh-anti-slop.json）
+# 在当前目录生成初始 .zh-anti-slop.json 配置，并查看版本
+python lint_slop.py --init
+python lint_slop.py --version
+
+# 指定项目配置文件（默认从当前目录向上查找 .zh-anti-slop.json，遇到 .git 停止）
 python lint_slop.py docs/ --config .zh-anti-slop.json
 
 # 输出 JSON、GitHub Actions 行内注解或 Markdown 汇总表
 python lint_slop.py article.md --format json
+python lint_slop.py article.md --summary
 python lint_slop.py docs/ --format github
 python lint_slop.py docs/ --format markdown
 
@@ -93,11 +98,11 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 
 ## 内置检测规则
 
-规则定义位于 [rules.json](rules.json)，默认包含 48 个高频套话词条与 9 条结构正则规则：
+规则定义位于 [rules.json](rules.json)，默认包含 54 个高频套话词条与 9 条结构正则规则：
 
 | 规则 ID | 检测内容 | 默认触发条件 |
 | --- | --- | --- |
-| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 48 个词条，见 `rules.json`） | 单行命中即提示 |
+| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 54 个词条，见 `rules.json`） | 单行命中即提示 |
 | `AI_CONTRAST` | 高频对称否定转折句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_PROGRESSIVE` | 高频对称递进句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_TRIPLE_PARALLEL` | 高频三段式排比结构（具体正则见 `rules.json`） | 单行命中即提示 |
@@ -119,7 +124,7 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.5.0
+    rev: v0.6.0
     hooks:
       - id: zh-anti-slop
 ```
