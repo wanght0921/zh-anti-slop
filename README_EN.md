@@ -77,7 +77,13 @@ python lint_slop.py docs/ --format markdown
 # Allow up to N findings before failing with exit code 1
 python lint_slop.py article.md --max-issues 2
 
-# Use a custom rules file or include fenced code blocks and inline code spans
+# Quiet mode: hide [PASS] lines and show only files with findings
+python lint_slop.py docs/ --quiet
+
+# Layer team-specific rules on top of built-in rules.json
+python lint_slop.py docs/ --extra-rules team_rules.json
+
+# Use a custom rules file (replaces built-in rules) or include fenced code blocks and inline code spans
 python lint_slop.py article.md --rules custom_rules.json --include-code
 ```
 
@@ -102,11 +108,11 @@ Everything in this block is skipped.
 
 ## Built-in Rules
 
-Rules are configured in [rules.json](rules.json) (54 cliché phrases and 9 structural patterns):
+Rules are configured in [rules.json](rules.json) (59 cliché phrases and 9 structural patterns):
 
 | Rule ID | What It Catches | Trigger |
 | --- | --- | --- |
-| `CLICHE_WORD` | 54 high-frequency Chinese AI filler phrases and corporate buzzwords | Any line match |
+| `CLICHE_WORD` | 59 high-frequency Chinese AI filler phrases and corporate buzzwords | Any line match |
 | `AI_CONTRAST` | Overused "not A, but B" parallel contrast clauses | Any line match |
 | `AI_PROGRESSIVE` | Overused "not only A, but also B" progressive clauses | Any line match |
 | `AI_TRIPLE_PARALLEL` | Formulaic three-step "from A to B, and further to C" parallelism | Any line match |
@@ -126,7 +132,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.6.0
+    rev: v0.7.0
     hooks:
       - id: zh-anti-slop
 ```

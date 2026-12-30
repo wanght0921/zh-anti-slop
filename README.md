@@ -73,7 +73,13 @@ python lint_slop.py docs/ --format markdown
 # 放宽阈值：允许最多 2 处提示，超出时返回退出码 1
 python lint_slop.py article.md --max-issues 2
 
-# 指定自定义规则文件，或连同 Markdown 围栏代码块与行内代码一起检查
+# 静默模式：仅输出命中的文件，隐藏 [PASS] 行
+python lint_slop.py docs/ --quiet
+
+# 在内置规则基础上叠加团队自定义规则（不替换默认 rules.json）
+python lint_slop.py docs/ --extra-rules team_rules.json
+
+# 指定自定义规则文件（替换内置规则），或连同 Markdown 围栏代码块与行内代码一起检查
 python lint_slop.py article.md --rules custom_rules.json --include-code
 ```
 
@@ -98,11 +104,11 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 
 ## 内置检测规则
 
-规则定义位于 [rules.json](rules.json)，默认包含 54 个高频套话词条与 9 条结构正则规则：
+规则定义位于 [rules.json](rules.json)，默认包含 59 个高频套话词条与 9 条结构正则规则：
 
 | 规则 ID | 检测内容 | 默认触发条件 |
 | --- | --- | --- |
-| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 54 个词条，见 `rules.json`） | 单行命中即提示 |
+| `CLICHE_WORD` | 高频 AI 套话与空泛商业黑话（共 59 个词条，见 `rules.json`） | 单行命中即提示 |
 | `AI_CONTRAST` | 高频对称否定转折句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_PROGRESSIVE` | 高频对称递进句式（具体正则见 `rules.json`） | 单行命中即提示 |
 | `AI_TRIPLE_PARALLEL` | 高频三段式排比结构（具体正则见 `rules.json`） | 单行命中即提示 |
@@ -124,7 +130,7 @@ python lint_slop.py article.md --rules custom_rules.json --include-code
 ```yaml
 repos:
   - repo: https://github.com/wanght0921/zh-anti-slop
-    rev: v0.6.0
+    rev: v0.7.0
     hooks:
       - id: zh-anti-slop
 ```
