@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 DEFAULT_RULES_PATH = Path(__file__).with_name("rules.json")
 DEFAULT_CONFIG_NAME = ".zh-anti-slop.json"
 STARTER_CONFIG = {
@@ -40,20 +40,49 @@ DIRECTIVE_RE = re.compile(
 )
 
 
-def load_rules(rules_path: Path) -> dict:
-    data = json.loads(rules_path.read_text(encoding="utf-8-sig"))
-    compiled_patterns = []
-    for item in data.get("patterns", []):
-        compiled_patterns.append({
-            "id": item["id"],
-            "description": item["description"],
-            "regex": re.compile(item["regex"]),
-            "min_streak": int(item.get("min_streak", 1)),
-        })
+def load_rules(rules_path: Path, extra_rules_paths: list[Path] | None = None) -> dict:
+    def _read_rule_file(path: Path) -> dict:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"规则文件应为 JSON 对象：{path}")
+        return raw
+
+    sources = [_read_rule_file(rules_path)]
+    for extra in extra_rules_paths or []:
+        sources.append(_read_rule_file(extra))
+
+    cliches: list[str] = []
+    seen_cliches: set[str] = set()
+    allowlist: list[str] = []
+    seen_allow: set[str] = set()
+    patterns_by_id: dict[str, dict] = {}
+    pattern_order: list[str] = []
+
+    for data in sources:
+        for phrase in data.get("cliches", []):
+            if phrase not in seen_cliches:
+                seen_cliches.add(phrase)
+                cliches.append(phrase)
+        for word in data.get("allowlist", []):
+            if word not in seen_allow:
+                seen_allow.add(word)
+                allowlist.append(word)
+        for item in data.get("patterns", []):
+            pid = item["id"]
+            compiled = {
+                "id": pid,
+                "description": item["description"],
+                "regex": re.compile(item["regex"]),
+                "min_streak": int(item.get("min_streak", 1)),
+            }
+            if pid not in patterns_by_id:
+                pattern_order.append(pid)
+            patterns_by_id[pid] = compiled
+
     return {
-        "cliches": data.get("cliches", []),
-        "allowlist": data.get("allowlist", []),
-        "patterns": compiled_patterns,
+        "cliches": cliches,
+        "allowlist": allowlist,
+        "patterns": [patterns_by_id[pid] for pid in pattern_order],
     }
 
 
@@ -624,8 +653,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="在文本输出末尾补充按规则汇总的命中统计",
     )
-    parser.add_argument("--rules", type=Path, default=DEFAULT_RULES_PATH, help="自定义 rules.json 路径")
+    parser.add_argument("--rules", type=Path, default=DEFAULT_RULES_PATH, help="自定义 rules.json 路径（替换内置规则）")
+    parser.add_argument(
+        "--extra-rules",
+        action="append",
+        default=[],
+        type=Path,
+        metavar="PATH",
+        help="在内置规则基础上叠加自定义规则文件（可重复传入，同 ID 正则将覆盖）",
+    )
     parser.add_argument("--config", type=Path, default=None, help="项目配置文件路径（默认自动读取 .zh-anti-slop.json）")
+    parser.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="文本输出模式下隐藏 [PASS] 行，仅打印命中的文件或汇总信息",
+    )
     parser.add_argument(
         "--format",
         choices=["text", "json", "github", "markdown"],
@@ -704,10 +747,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.rules.is_file():
         print(f"错误：找不到规则文件 {args.rules}", file=sys.stderr)
         return 2
+    for extra_path in args.extra_rules:
+        if not extra_path.is_file():
+            print(f"错误：找不到叠加规则文件 {extra_path}", file=sys.stderr)
+            return 2
 
     try:
-        rules = load_rules(args.rules)
-    except (OSError, json.JSONDecodeError, KeyError, re.error) as exc:
+        rules = load_rules(args.rules, extra_rules_paths=args.extra_rules)
+    except (OSError, json.JSONDecodeError, KeyError, ValueError, re.error) as exc:
         print(f"错误：规则文件加载失败 {args.rules}: {exc}", file=sys.stderr)
         return 2
 
@@ -853,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
     elif output_format == "markdown":
         print(format_markdown_report(results, total_issues))
     else:
-        if not results:
+        if not results and not args.quiet:
             print("[PASS] 未找到可检测的 .md 或 .txt 文件。")
         for res in results:
             if args.fix and res.get("fixed"):
@@ -865,7 +912,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
             issues = res["issues"]
             if not issues:
-                print(f"[PASS] {res['file']}: 未检测到明显的 AI 写作痕迹。")
+                if not args.quiet:
+                    print(f"[PASS] {res['file']}: 未检测到明显的 AI 写作痕迹。")
             else:
                 print(
                     f"[WARN] {res['file']}: 共发现 {len(issues)} 处疑似 AI 写作痕迹"

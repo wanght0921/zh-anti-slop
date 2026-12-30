@@ -579,6 +579,45 @@ class TestAntiSlopLinter(unittest.TestCase):
         counts = summarize_by_rule([{"issues": [{"rule": "EM_DASH"}, {"rule": "CLICHE_WORD"}, {"rule": "CLICHE_WORD"}]}])
         self.assertEqual(list(counts.items()), [("CLICHE_WORD", 2), ("EM_DASH", 1)])
 
+    def test_v070_extra_rules_quiet_and_cliches(self):
+        for phrase in ("简言之", "换言之", "不可小觑", "前所未有", "如火如荼"):
+            issues = lint_text(f"这段测试包含{phrase}表达。", self.rules)
+            self.assertIn(phrase, {i["match"] for i in issues}, f"未检测到 v0.7.0 词条: {phrase}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            extra = root / "team.json"
+            extra.write_text(
+                json.dumps({
+                    "cliches": ["打造极速体验", "总而言之"],
+                    "allowlist": ["闭环"],
+                    "patterns": [{"id": "TEAM_TAG", "description": "禁止占位词", "regex": "TODO_PROSE"}],
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            merged = load_rules(DEFAULT_RULES_PATH, extra_rules_paths=[extra])
+            self.assertEqual(merged["cliches"].count("总而言之"), 1)
+            self.assertIn("打造极速体验", merged["cliches"])
+            self.assertIn("闭环", merged["allowlist"])
+
+            doc_clean = root / "clean.md"
+            doc_dirty = root / "dirty.md"
+            doc_clean.write_text("这里保留业务闭环。\n", encoding="utf-8")
+            doc_dirty.write_text("我们需要打造极速体验，还要清掉 TODO_PROSE。\n", encoding="utf-8")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--extra-rules", str(extra), "--quiet", str(root)])
+            self.assertEqual(code, 1)
+            rendered = out.getvalue()
+            self.assertNotIn("[PASS]", rendered)
+            self.assertIn("打造极速体验", rendered)
+            self.assertIn("[TEAM_TAG]", rendered)
+
+            err_out = io.StringIO()
+            with contextlib.redirect_stderr(err_out):
+                self.assertEqual(main(["--extra-rules", str(root / "missing.json"), str(doc_clean)]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
